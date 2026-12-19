@@ -1,5 +1,84 @@
 # Change Log
 
+## [0.4.3] — 2026-12-19
+
+### Added
+
+- **右键菜单「桌宠大小」滑动条：60% ~ 160%，拖动即时缩放**
+  （`desktop_pet/ui.html` / `common.py` / `standalone.py` / `main.py`）
+
+  右键桌宠 →「桌宠大小 ▸」→ 二级面板里是一条 `<input type="range">`
+  （60~160，step 5，默认 100%），上面的 `100%` 数字实时跟着走。拖动时角色
+  **立即**缩放（本地乐观更新），停手 150ms 后 POST `/settings {petSize}` 落盘到
+  `~/.dsh/pets/airi-pet-settings.json`；保存失败会回滚并冒一句
+  「大小没保存成功…再试一次？」。
+
+  几个刻意的设计取舍：
+
+  - **只缩角色本体，不缩气泡/名牌文字**。气泡字号 13px 是中文可读下限
+    （见 ui.html 的排版注释），整页等比缩到 60% 会看不清。缩放用
+    `.character-zoom { transform: scale(var(--pet-scale)) }` 只作用在角色框，
+    布局空间由 `.character-slot { width/height: calc(...) }` 用同一个变量预留，
+    气泡自动被顶上去 —— 不改 `.character-box` 的像素宽高，Live2D canvas /
+    CSS Q 版人 / 图片立绘的坐标与 `alphaAt` / `zoneAt` 命中判定全部不需要动
+    （`getBoundingClientRect()` 会把 transform 算进去）。
+  - **窗口高度同步**：`pet_window_size(petSize) = (300, 480 + 210×(s−1))`
+    （100%=480，60%=396，160%=606，宽度恒 300 —— 角色放大到 160% 也只有
+    256px，气泡最宽 264，都在 300 里）。保存成功后 Python 侧调
+    `window.resize(w, h, FixPoint.EAST | FixPoint.SOUTH)`，**右下角锚定不动**
+    （角色脚底不跑）；resize 失败只留痕，`/settings` 照常 200。
+  - **角色底板（水族箱）要重新采样**：它按 canvas alpha 实测外接框定位、
+    采样 6 次后锁死；`applyPetScale` 缩放时重置采样计数并立刻 `pushSilhouette(true)`，
+    否则卡会停在旧尺寸上（`CHAR_CARD=off` 时不碰）。
+  - **首帧不闪**：`<head>` 里的小脚本在首帧前用 `PET_SIZE` 占位符
+    （`load_html` 注入、夹值 60~160）把 `--pet-scale` 设好；否则 160% 的窗口
+    会先按 100% 画一帧再跳大。该标记全文件只出现一次（注释里不写原文，
+    与 `DETECT_INTERVAL_SEC` 同一个纪律）。
+  - **半偶舍入对齐**：`clamp_pet_size` 用 Python `round()`（112.5→112），
+    前端 `roundHalfEvenNum` 同口径（`Math.round(112.5)` 是 113，会出现
+    「界面 113 / 磁盘 112」）；布尔 / NaN / ±Inf / 字符串垃圾一律回落 100。
+  - **在途响应 / 回滚**：与检测周期同构 —— 每次操作自增 `petSizeSeq`，过期响应
+    丢弃；回滚基点是最后一次服务端确认的值 `diskPetSize`；POST 期间到达的
+    GET 不覆盖用户刚选的值（`pendingPetSize` / `petSizeInFlight`）。
+  - **滑动条点击不关菜单**：`contextMenu` 的 click 处理开头守 `.menu-range-wrap`
+    并 `stopPropagation`（否则 document 的 click 监听一点就把菜单关掉）。
+  - 菜单三个视图（main / tick / size）**共用同一个 `#contextMenu` 面板** ——
+    `collectUiRects()` 只认这个 id 进 region，另起面板会被裁成"看不见"。
+
+### Fixed
+
+- **12 个测试把托管 node 路径写死，node 一换代全量回归 12 条全红**
+  （`live2d_probe/test_pet_041.py` ~ `051.py`、`053.py`）
+
+  `NODE = r'C:/Users/.../binaries/node/versions/22.22.2-6/node.exe'` 被写死在
+  12 个文件里；托管 node 换到 `22.23.4-6` 后每个用例都
+  `FileNotFoundError: [WinError 2]` —— 全量回归报 12 个"异常"、一批断言全红，
+  看起来像代码回归，实际是测试工具链失效（`jscheck.py` / `check_ui_js.py`
+  早就在用 `node_finder.find_node()`，只有这些测试没跟上）。统一改走
+  `node_finder.find_node()`（自动扫 `versions/` 倒序取最新）。
+
+### Tests
+
+- 新增 `live2d_probe/test_pet_057.py`（91 条）：A 段 27 条静态不变量（标记唯一、
+  load_html 夹值、slider min/max/step 与 Python 常量对撞、单 #contextMenu、
+  滑动条守卫、底板采样重置、resize 重推……）；B 段 32 条（`clamp_pet_size`
+  19 个取值 + `pet_window_size` 10 个取值 + 存在性/公式自检）；C 段设置文件语义
+  11 例（缺失 / 损坏 / 越界 / 布尔 / corrupt）；D 段真服务端 14 条（GET 形状、
+  POST 夹值 / 落盘 / 未知键保留、`other:1` 仍 400、改检测周期不冲掉 petSize）；
+  E 段假窗口 7 条（130%→(300,543)、160%→(300,606)、FixPoint=EAST|SOUTH、
+  无窗口仍 saved=True）。
+- 判断力：回滚 4 个实现文件 → **4 PASS / 30 FAIL**（旧码 400
+  `missing detectIntervalSec`、无 `pet_window_size`）；恢复后 **91 PASS / 0 FAIL**。
+- 两条**旧断言随实现形状更新**（不是放宽，是钉住新契约）：
+  - `test_pet_047` F1：窗口尺寸不再是字面量 `(300, 480)`，改为接受
+    `pet_window_size(...)` 调用（两条入口都走同一 helper；100% = 300×480 由 057 守）。
+  - `test_pet_049` 的 `_menu_value`：原先取"第一个 `parseInt(...)`"，现在 `<head>`
+    的桌宠大小首帧脚本也有一句且排在前面 → 改为锚定 `detectSec` 那一行。
+  - `test_pet_048` C2：`_open_corpus_fallback` 与 `push_message` 是 worker 线程
+    里先后两步，测试看到 fallback 就立刻读 bubbles 有极小竞态（0.4.2 那轮也
+    偶发过一次）。改为最多等 1 秒让气泡落地 —— 断言内容不变。
+- 全量回归 **44/44、rc=0**（含 `test_pet_041` 等 12 条恢复通过）。
+
 ## [0.4.2] — 2026-11-04
 
 ### Fixed
