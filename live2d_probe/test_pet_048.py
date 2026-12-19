@@ -43,7 +43,13 @@ os.environ['AIRI_PET_CORPUS'] = os.path.join(TMP, 'corpus.jsonc')
 os.environ.pop('AIRI_STANDALONE_PORT', None)
 
 REPO = r'S:\My event\projects\vscode-anime-assistent'
-NODE = r'C:/Users/Mr.hancard/.workbuddy/binaries/node/versions/22.22.2-6/node.exe'
+try:
+    # Managed node dir changes across releases (22.22.2-6 -> 22.23.4-6);
+    # use node_finder instead of a hardcoded path (0.4.3 fix).
+    from node_finder import find_node as _find_node
+    NODE = _find_node() or ''
+except Exception:
+    NODE = ''
 PET = os.path.join(REPO, 'desktop_pet')
 sys.path.insert(0, PET)
 sys.path.insert(0, os.path.join(REPO, 'python_backend'))
@@ -271,6 +277,13 @@ try:
           dt is not None and dt < 1.0, '耗时=%r' % (dt,))
     check('C1-3 坏设置文件一个字节都没动',
           os.path.getsize(SETTINGS) == size_before, os.path.getsize(SETTINGS))
+    # 回落与气泡是 worker 线程里先后两步：`_open_corpus_fallback` 先被调（测试的
+    # 桩立刻往 fallback 列表里追加），随后才 push_message。主线程看到 fallback
+    # 就马上读 bubbles 存在极小竞态（0.4.3 实测偶发 bubbles=[]，单独跑又能过）。
+    # 等气泡落地再断言 —— 判据（气泡里必须写明原因）一个字没放宽。
+    end_b = time.time() + 1.0
+    while time.time() < end_b and not bubbles:
+        time.sleep(0.01)
     texts = ' '.join(b[1] for b in bubbles)
     check('C2 气泡里说明了原因（设置文件坏了）',
           '设置文件' in texts, '气泡=%r' % [b[1][:40] for b in bubbles])

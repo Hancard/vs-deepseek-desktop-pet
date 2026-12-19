@@ -56,7 +56,13 @@ os.environ['AIRI_PET_SETTINGS'] = os.path.join(TMP, 'settings.json')
 os.environ['AIRI_PET_CORPUS'] = os.path.join(TMP, 'corpus.jsonc')
 
 REPO = Path(r'S:\My event\projects\vscode-anime-assistent')
-NODE = r'C:/Users/Mr.hancard/.workbuddy/binaries/node/versions/22.22.2-6/node.exe'
+try:
+    # Managed node dir changes across releases (22.22.2-6 -> 22.23.4-6);
+    # use node_finder instead of a hardcoded path (0.4.3 fix).
+    from node_finder import find_node as _find_node
+    NODE = _find_node() or ''
+except Exception:
+    NODE = ''
 TSC = str(REPO / 'node_modules' / 'typescript' / 'bin' / 'tsc')
 
 ROOT = str(REPO)
@@ -536,31 +542,40 @@ try:
 
     dims = {}
     load_call = None
+
+    def _win_source(tree):
+        """窗口尺寸来源：('tuple',(w,h)) / ('call','pet_window_size') / None。
+
+        0.4.3 起高度随「桌宠大小」变（480 + 210×(s−1)），300x480 不再是写死的
+        字面量而是 pet_window_size(100) 的结果 —— 两个入口都必须走同一个 helper。
+        """
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Tuple):
+                names = [t.id for t in node.targets[0].elts if isinstance(t, ast.Name)]
+                if names != ['win_w', 'win_h']:
+                    continue
+                v = node.value
+                if isinstance(v, ast.Tuple):
+                    vals = [x.value for x in v.elts if isinstance(x, ast.Constant)]
+                    if len(vals) == 2:
+                        return ('tuple', tuple(vals))
+                if isinstance(v, ast.Call) and isinstance(v.func, ast.Name):
+                    return ('call', v.func.id)
+        return None
+
     for node in ast.walk(mtree):
-        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Tuple):
-            names = [t.id for t in node.targets[0].elts if isinstance(t, ast.Name)]
-            if names == ['win_w', 'win_h'] and isinstance(node.value, ast.Tuple):
-                vals = [v.value for v in node.value.elts
-                        if isinstance(v, ast.Constant)]
-                if len(vals) == 2:
-                    dims['main'] = tuple(vals)
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
                 and node.func.id == 'load_html'):
             load_call = node
     stree = ast.parse(ssrc)
-    for node in ast.walk(stree):
-        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Tuple):
-            names = [t.id for t in node.targets[0].elts if isinstance(t, ast.Name)]
-            if names == ['win_w', 'win_h'] and isinstance(node.value, ast.Tuple):
-                vals = [v.value for v in node.value.elts
-                        if isinstance(v, ast.Constant)]
-                if len(vals) == 2:
-                    dims['standalone'] = tuple(vals)
+    dims['main'] = _win_source(mtree)
+    dims['standalone'] = _win_source(stree)
 
-    check('F1-1 main.py 窗口高 480', dims.get('main') == (300, 480),
-          'main=%r' % (dims.get('main'),))
-    check('F1-2 standalone.py 也是 300x480', dims.get('standalone') == (300, 480),
-          'standalone=%r' % (dims.get('standalone'),))
+    allowed = (('call', 'pet_window_size'), ('tuple', (300, 480)))
+    check('F1-1 main.py 窗口尺寸走 pet_window_size（100%=300x480）',
+          dims.get('main') in allowed, 'main=%r' % (dims.get('main'),))
+    check('F1-2 standalone.py 也走同一 helper',
+          dims.get('standalone') in allowed, 'standalone=%r' % (dims.get('standalone'),))
 
     second = None
     if load_call is not None and len(load_call.args) >= 2:

@@ -42,7 +42,13 @@ import tempfile
 
 TMP = tempfile.mkdtemp(prefix='airi_test049_')
 REPO = r'S:\My event\projects\vscode-anime-assistent'
-NODE = r'C:/Users/Mr.hancard/.workbuddy/binaries/node/versions/22.22.2-6/node.exe'
+try:
+    # Managed node dir changes across releases (22.22.2-6 -> 22.23.4-6);
+    # use node_finder instead of a hardcoded path (0.4.3 fix).
+    from node_finder import find_node as _find_node
+    NODE = _find_node() or ''
+except Exception:
+    NODE = ''
 TSC = os.path.join(REPO, 'node_modules', 'typescript', 'bin', 'tsc')
 EXT = os.path.join(REPO, 'src', 'extension.ts')
 
@@ -330,7 +336,12 @@ try:
     check('C2 设置文件里的 5 被读出来（未被 clamp 成别的值）', _sec == 5, repr(_sec))
 
     def _menu_value(html_text):
-        m = re.search(r'parseInt\("(\d+)"', html_text or '')
+        # ⚠️ 不能只认"第一个 parseInt(...)"：0.4.3 起 <head> 的桌宠大小首帧脚本
+        # 也有一句 parseInt("{{PET_SIZE}}"...) 且排在 detectSec 前面。
+        # 锚定 detectSec 那一行自己的上下文。
+        m = re.search(
+            r'parseInt\("(\d+)", 10\);\s*if \(isFinite\(n\) && n > 0\)\s*detectSec',
+            html_text or '')
         return m.group(1) if m else 'NONE'
 
     # 按 main.py 现在的通路渲染
