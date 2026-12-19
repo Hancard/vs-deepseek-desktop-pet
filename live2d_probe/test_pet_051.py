@@ -45,7 +45,13 @@ import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
-NODE = r'C:/Users/Mr.hancard/.workbuddy/binaries/node/versions/22.22.2-6/node.exe'
+try:
+    # Managed node dir changes across releases (22.22.2-6 -> 22.23.4-6);
+    # use node_finder instead of a hardcoded path (0.4.3 fix).
+    from node_finder import find_node as _find_node
+    NODE = _find_node() or ''
+except Exception:
+    NODE = ''
 TMP = tempfile.mkdtemp(prefix='airi_test051_')
 
 PASS = 0

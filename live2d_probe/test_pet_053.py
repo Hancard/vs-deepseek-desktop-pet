@@ -59,7 +59,13 @@ REPO = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(REPO, 'desktop_pet'))
 sys.path.insert(0, os.path.join(REPO, 'python_backend'))
 
-NODE = r'C:/Users/Mr.hancard/.workbuddy/binaries/node/versions/22.22.2-6/node.exe'
+try:
+    # Managed node dir changes across releases (22.22.2-6 -> 22.23.4-6);
+    # use node_finder instead of a hardcoded path (0.4.3 fix).
+    from node_finder import find_node as _find_node
+    NODE = _find_node() or ''
+except Exception:
+    NODE = ''
 
 PASS = 0
 FAIL = 0

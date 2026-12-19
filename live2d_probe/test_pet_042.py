@@ -52,7 +52,13 @@ os.environ['AIRI_PET_SETTINGS'] = os.path.join(TMP, 'settings.json')
 os.environ['AIRI_PET_CORPUS'] = os.path.join(TMP, 'corpus.jsonc')
 
 REPO = Path(r'S:\My event\projects\vscode-anime-assistent')
-NODE = r'C:/Users/Mr.hancard/.workbuddy/binaries/node/versions/22.22.2-6/node.exe'
+try:
+    # Managed node dir changes across releases (22.22.2-6 -> 22.23.4-6);
+    # use node_finder instead of a hardcoded path (0.4.3 fix).
+    from node_finder import find_node as _find_node
+    NODE = _find_node() or ''
+except Exception:
+    NODE = ''
 
 ROOT = str(REPO)
 sys.path.insert(0, os.path.join(ROOT, 'desktop_pet'))
