@@ -136,6 +136,48 @@ def get_dpi_scale(hwnd=None):
 
 
 # ---------------------------------------------------------------------------
+# 桌宠大小（0.4.3）
+# ---------------------------------------------------------------------------
+#: 右键菜单「桌宠大小」滑动条的范围（整数百分比）与默认值。
+#: ui.html 里 slider 的 min/max/step 与 standalone.clamp_pet_size 必须一致
+#: （test_pet_057 对撞）。
+PET_SIZE_MIN = 60
+PET_SIZE_MAX = 160
+PET_SIZE_STEP = 5
+PET_SIZE_DEFAULT = 100
+
+#: 100% 时的窗口逻辑尺寸，以及角色框（.character-box）的基准高度。
+#: 缩放只作用于角色本体（transform: scale），布局上多出来/少掉的高度就是
+#: 角色框变化的那一截，所以窗口高度按它同步。
+PET_BASE_W = 300
+PET_BASE_H = 480
+PET_CHAR_BASE_H = 210
+
+
+def pet_window_size(pet_size):
+    """按桌宠大小（60~160 百分比）算窗口的逻辑尺寸 (w, h)。
+
+    高度 = 480 + 210 × (s − 1)。宽度不变：气泡最宽 264 < 300，角色放大到
+    160% 也只有 256px，都在 300 里。
+    坏值（None/字符串垃圾/布尔/NaN/Inf）一律按默认 100 处理 —— 与
+    standalone.clamp_pet_size 同口径，绝不让设置文件里的一个坏值把窗口
+    算出负数或 0（那样窗口直接不可见）。
+    """
+    if isinstance(pet_size, bool):
+        pct = float(PET_SIZE_DEFAULT)
+    else:
+        try:
+            pct = float(pet_size)
+        except (TypeError, ValueError):
+            pct = float(PET_SIZE_DEFAULT)
+    if pct != pct or pct in (float('inf'), float('-inf')):
+        pct = float(PET_SIZE_DEFAULT)
+    pct = max(float(PET_SIZE_MIN), min(float(PET_SIZE_MAX), pct))
+    h = PET_BASE_H + int(round(PET_CHAR_BASE_H * (pct / 100.0 - 1.0)))
+    return PET_BASE_W, h
+
+
+# ---------------------------------------------------------------------------
 # 窗口控制（pywebview js_api）
 # ---------------------------------------------------------------------------
 
@@ -1083,7 +1125,7 @@ def _character_url(p: Path) -> str:
 
 
 def load_html(port, char_img=None, live2d=False, silhouette=False, card='square',
-              detect_sec=30):
+              detect_sec=30, pet_size=100):
     """读取 ui.html，注入端口、立绘 URL 和各个开关，返回最终 HTML 字符串。
 
     live2d 为 True 时才让页面去加载引擎；素材缺失时保持 False，
@@ -1102,6 +1144,10 @@ def load_html(port, char_img=None, live2d=False, silhouette=False, card='square'
     传默认值而不是留空：这个标记没被替换时页面会拿到字面量 '{{...}}'，
     前端用 parseInt + isFinite 兜住（同 SILHOUETTE 的防御套路）。
     真正的权威值仍在 Python 的 settings 里，菜单打开时会 GET /settings 复核。
+
+    pet_size 是「桌宠大小」的整数百分比（60~160，默认 100），只用于首帧把
+    --pet-scale 设好（避免 150% 的窗口先按 100% 画一帧），窗口尺寸由调用方
+    用 pet_window_size(pet_size) 一起算好。
 
     @returns HTML 字符串；**读不到 ui.html 时返回 None**（调用方必须先判空再
     交给 start_asset_server —— 否则会把 None 当正文起服务）。立绘路径有问题
@@ -1144,6 +1190,13 @@ def load_html(port, char_img=None, live2d=False, silhouette=False, card='square'
     html = html.replace('{{SILHOUETTE}}', 'true' if silhouette else 'false')
     html = html.replace('{{CHAR_CARD}}', str(card or 'off'))
     html = html.replace('{{DETECT_INTERVAL_SEC}}', str(int(detect_sec)))
+    # 桌宠大小（0.4.3）：整数百分比 60~160，注入 <head> 的 --pet-scale 首帧脚本。
+    # 防御性夹值：调用方传坏值也只回落 100，绝不往 CSS 里塞非法内容。
+    try:
+        _pet_pct = max(PET_SIZE_MIN, min(PET_SIZE_MAX, int(pet_size)))
+    except (TypeError, ValueError):
+        _pet_pct = PET_SIZE_DEFAULT
+    html = html.replace('{{PET_SIZE}}', str(_pet_pct))
     return html
 
 

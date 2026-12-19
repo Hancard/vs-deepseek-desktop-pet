@@ -18,6 +18,8 @@
       --skin: #ffe4d0;
       --eye: #5b3a6e;
       --blush: #ffb3c1;
+      /* 桌宠大小（0.4.3）：100% = 1。右键菜单的滑动条会改写它（JS 写 inline style）。 */
+      --pet-scale: 1;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
@@ -149,6 +151,28 @@
     .character-wrapper:active { cursor: grabbing; }
     .character-wrapper:hover { background: rgba(255,107,157,0.05); }
 
+    /* ===== 桌宠大小（0.4.3）：滑动条改 --pet-scale（0.6 ~ 1.6） =====
+       只缩角色本体（.character-zoom 上做 transform），不缩气泡/名牌文字：
+       13px 的气泡是中文可读下限，缩到 60% 就没法看了。
+       用 transform 而不是直接改 .character-box 的像素宽高：
+         · Live2D 画布 / CSS Q 版人 / 图片立绘的坐标、命中判定一个都不用动
+           （getBoundingClientRect 会把 transform 算进去，alphaAt / zoneAt 自动对）；
+         · 布局空间由 .character-slot 用 calc 预留出来的那一截，气泡自动被顶上去；
+         · 窗口高度由 Python 侧按同一公式（480 + 210×(s-1)）同步改高/改矮。
+       ⚠️ 缩放后角色底板（水族箱）必须重新采样：它采样 6 次后锁死（见 applyPetScale）。 */
+    .character-slot {
+      width: calc(160px * var(--pet-scale, 1));
+      height: calc(210px * var(--pet-scale, 1));
+      display: flex; align-items: flex-end; justify-content: center;
+      flex-shrink: 0;
+    }
+    .character-zoom {
+      width: 160px; height: 210px;
+      flex-shrink: 0;
+      transform: scale(var(--pet-scale, 1));
+      transform-origin: center bottom;
+    }
+
     /* 角色容器 */
     .character-box {
       width: 160px; height: 210px;
@@ -258,7 +282,7 @@
 
     /* 地面阴影 */
     .ground-shadow {
-      width: 90px; height: 14px;
+      width: calc(90px * var(--pet-scale, 1)); height: 14px;
       margin-top: -12px;   /* 上提贴近角色，名牌随之上移（布局紧凑化） */
       background: radial-gradient(ellipse, rgba(0,0,0,0.35) 0%, transparent 70%);
       border-radius: 50%;
@@ -635,6 +659,36 @@
     .context-menu .chip:hover { background: rgba(255,107,157,0.2); }
     .context-menu .chip.active { background: rgba(255,107,157,0.38); color: #fff; }
 
+    /* ===== 右键菜单 ·「桌宠大小」滑动条（0.4.3） =====
+       与「检测周期」二级面板共用同一个 #contextMenu（见 HTML 注释：
+       另起面板不在 collectUiRects() 的 region 里）。 */
+    .context-menu .menu-slider-row {
+      display: flex; align-items: center; justify-content: center;
+      padding: 2px 10px 0;
+    }
+    .context-menu .menu-range-wrap {
+      display: flex; justify-content: center;
+      padding: 2px 12px 4px;
+    }
+    .context-menu .menu-range {
+      -webkit-appearance: none; appearance: none;
+      width: 156px; height: 18px; margin: 0;
+      background: transparent; cursor: pointer;
+    }
+    .context-menu .menu-range:focus { outline: none; }
+    .context-menu .menu-range::-webkit-slider-runnable-track {
+      height: 5px; border-radius: 3px;
+      background: rgba(255,107,157,0.22);
+    }
+    .context-menu .menu-range::-webkit-slider-thumb {
+      -webkit-appearance: none; appearance: none;
+      width: 15px; height: 15px; margin-top: -5px;
+      border-radius: 50%;
+      background: #ff6b9d;
+      border: 2px solid #ffd0e0;
+      box-shadow: 0 1px 4px rgba(0,0,0,0.45);
+    }
+
     /* ===== 减弱动效偏好 ===== */
     @media (prefers-reduced-motion: reduce) {
       .character-box, .sparkle, .chibi-eye, .chibi-body,
@@ -643,6 +697,16 @@
       }
     }
   </style>
+  <!-- 桌宠大小首帧（0.4.3）：必须在第一帧绘制前设好 --pet-scale，否则 160% 的
+       窗口会先按 100% 画一帧再跳大。PET_SIZE 标记全文件只出现这一次。 -->
+  <script>
+    (function () {
+      var n = parseInt("{{PET_SIZE}}", 10);
+      if (!isFinite(n)) return;
+      n = Math.max(60, Math.min(160, n));
+      document.documentElement.style.setProperty('--pet-scale', String(n / 100));
+    })();
+  </script>
 </head>
 <body>
 
@@ -663,7 +727,10 @@
 
   <!-- 角色立绘区（拖拽手柄） -->
   <div class="character-wrapper" id="petArea">
-    <div class="character-box" id="charBox">
+    <!-- 桌宠大小（0.4.3）：slot 用 calc 预留缩放后的布局高度，zoom 只缩角色 -->
+    <div class="character-slot" id="charSlot">
+      <div class="character-zoom" id="charZoom">
+        <div class="character-box" id="charBox">
       <!-- 氛围粒子 -->
       <span class="sparkle"></span>
       <span class="sparkle"></span>
@@ -687,6 +754,8 @@
         <div class="chibi-blush right"></div>
         <div class="chibi-mouth"></div>
         <div class="chibi-body"></div>
+      </div>
+        </div>
       </div>
     </div>
     <div class="ground-shadow"></div>
@@ -712,6 +781,11 @@
         <span class="menu-val" id="tickValue">30 秒</span>
         <span class="menu-arrow">▸</span>
       </div>
+      <div class="menu-item is-sub" data-action="open-size">
+        <span>桌宠大小</span>
+        <span class="menu-val" id="sizeValue">100%</span>
+        <span class="menu-arrow">▸</span>
+      </div>
       <div class="menu-item" data-action="edit-corpus">编辑语料（台词库）</div>
     </div>
     <div class="menu-view" id="menuTick" hidden>
@@ -731,6 +805,19 @@
         <span class="chip" data-action="tick-set" data-sec="60">60</span>
       </div>
       <div class="menu-head">秒 · 1~60 · 立即生效</div>
+    </div>
+    <div class="menu-view" id="menuSize" hidden>
+      <div class="menu-item is-back" data-action="back">‹ 桌宠大小</div>
+      <div class="menu-slider-row">
+        <span class="step-val" id="sizeStepVal">100%</span>
+      </div>
+      <div class="menu-range-wrap">
+        <!-- 滑动条：拖动时 'input' 立即缩放角色，150ms 防抖后 POST /settings -->
+        <input type="range" id="sizeRange" class="menu-range"
+               min="60" max="160" step="5" value="100"
+               aria-label="桌宠大小" />
+      </div>
+      <div class="menu-head">60%~160% · 拖动即时生效</div>
     </div>
   </div>
 
@@ -1506,6 +1593,13 @@
       if (contextMenu.classList.contains('show')) hideMenu();
     });
 
+    // 窗口被 Python 侧按桌宠大小改高/改矮（或系统 DPI 变化）时：
+    // 菜单要重新收敛进新视口，region 要按新视口重推。
+    window.addEventListener('resize', function() {
+      if (contextMenu.classList.contains('show')) positionMenu();
+      if (typeof pushSilhouette === 'function') pushSilhouette(true);
+    });
+
     // ---- 命中判定：读 canvas 的 alpha ----
     // 这个模型没有声明 Cubism HitAreas，引擎的 hitTest() 用不了，
     // 所以直接问 WebGL：这个点上的像素到底是不是角色。
@@ -2106,18 +2200,22 @@
       if (typeof pushSilhouette === 'function') setTimeout(function() { pushSilhouette(true); }, 60);
     }
 
-    /** 切换菜单视图：main（主菜单）/ tick（检测周期二级面板）。
-     *  两个视图共用 #contextMenu 这个面板，靠 hidden 切换 —— 另起面板不在
+    /** 切换菜单视图：main（主菜单）/ tick（检测周期）/ size（桌宠大小）。
+     *  三个视图共用 #contextMenu 这个面板，靠 hidden 切换 —— 另起面板不在
      *  collectUiRects() 的 region 里（它只认 #contextMenu 这个 id）。 */
     function showMenuView(view) {
       var main = document.getElementById('menuMain');
       var tick = document.getElementById('menuTick');
+      var size = document.getElementById('menuSize');
       if (!main || !tick) return;
       var isTick = (view === 'tick');
-      main.hidden = isTick;
+      var isSize = (view === 'size');
+      main.hidden = isTick || isSize;
       tick.hidden = !isTick;
-      contextMenu.setAttribute('data-view', isTick ? 'tick' : 'main');
+      if (size) size.hidden = !isSize;
+      contextMenu.setAttribute('data-view', isTick ? 'tick' : (isSize ? 'size' : 'main'));
       if (isTick) renderDetectLabels();
+      if (isSize) renderPetSizeLabels();
     }
 
     function hideMenu() {
@@ -2287,10 +2385,183 @@
       } catch (err) {}
     }
 
+    // ============ 桌宠大小（右键菜单滑动条，0.4.3） ============
+    // 权威值在 Python 侧设置文件（键 petSize：60~160 的整数百分比）；
+    // 范围随 GET /settings 的 sizeMin/sizeMax/sizeStep 下发（前端不写死）。
+    var petSizeMin = 60, petSizeMax = 160, petSizeStep = 5;
+    var petSize = 100;
+    (function() {
+      // 首帧的值由 <head> 的小脚本写进 --pet-scale（0.6~1.6）。这里从同一处
+      // 反推回来，别在页面里出现第二个 PET_SIZE 标记。
+      try {
+        var raw = document.documentElement.style.getPropertyValue('--pet-scale');
+        var v = parseFloat(raw);
+        if (isFinite(v) && v > 0) {
+          petSize = Math.max(petSizeMin, Math.min(petSizeMax, Math.round(v * 100)));
+        }
+      } catch (err) {}
+    })();
+    var appliedPetScale = petSize / 100;
+
+    // 与 Python 内置 round() 一致的半偶舍入（Math.round(112.5)=113，round(112.5)=112；
+    // 同一份设置文件两边读出不同的百分比就变成"界面 113 / 磁盘 112"）
+    function roundHalfEvenNum(n) {
+      var f = Math.floor(n), d = n - f;
+      if (d > 0.5) return f + 1;
+      if (d < 0.5) return f;
+      return (f % 2 === 0) ? f : f + 1;
+    }
+
+    function clampPetSize(v) {
+      var n = (typeof v === 'number') ? v : parseFloat(v);
+      if (!isFinite(n)) return petSize;
+      return Math.max(petSizeMin, Math.min(petSizeMax, roundHalfEvenNum(n)));
+    }
+
+    /** 把大小立刻画到页面上（乐观更新用；服务端确认值相同再调一次无害）。 */
+    function applyPetScale(pct) {
+      var s = clampPetSize(pct) / 100;
+      var changed = Math.abs(appliedPetScale - s) > 1e-9;
+      document.documentElement.style.setProperty('--pet-scale', String(s));
+      appliedPetScale = s;
+      if (!changed) return;
+      // 角色底板（水族箱）按 canvas alpha 实测外接框定位，采样 6 次后**锁死**。
+      // 缩放后不重置采样，卡就停在旧尺寸（比角色大一圈或小一圈）。
+      // 这里把采样计数放到"差一次就锁定"：紧接着的 pushSilhouette(true) 用
+      // 当前这一帧的外接框立刻把卡贴好（拖动滑块时不用干等 3 秒）。
+      if (CHAR_CARD !== 'off') {
+        cardUnion = null;
+        cardFailures = 0;
+        cardSamples = (typeof CARD_SAMPLES === 'number') ? Math.max(0, CARD_SAMPLES - 1) : 0;
+      }
+      if (typeof pushSilhouette === 'function') pushSilhouette(true);
+    }
+
+    function renderPetSizeLabels() {
+      var pct = petSize + '%';
+      var a = document.getElementById('sizeValue');
+      var b = document.getElementById('sizeStepVal');
+      if (a) a.textContent = pct;
+      if (b) b.textContent = pct;
+      var r = document.getElementById('sizeRange');
+      if (r) {
+        r.min = String(petSizeMin);
+        r.max = String(petSizeMax);
+        r.step = String(petSizeStep);
+        r.value = String(petSize);
+      }
+    }
+
+    var petSizeSeq = 0;
+    var sizePostTimer = null;
+    var pendingPetSize = null;
+    var petSizeInFlight = 0;
+    var diskPetSize = petSize;       // 最后一次服务端确认过的值 = 失败回滚基准
+
+    function petSizeFailed(prev, seq) {
+      if (seq !== petSizeSeq) return;   // 已经有更新的操作了，别抢它的结果
+      petSize = prev;
+      applyPetScale(petSize);
+      renderPetSizeLabels();
+      repushMenuRegion();
+      try { showBubble('大小没保存成功…再试一次？', true); } catch (e) {}
+    }
+
+    function postPetSize(pct, prev) {
+      var seq = ++petSizeSeq;
+      petSizeInFlight++;
+      var released = false;
+      var release = function() {
+        if (released) return;
+        released = true;
+        petSizeInFlight--;
+      };
+      try {
+        fetch(SETTINGS_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ petSize: pct })
+        }).then(function(r) { return r.json(); }).then(function(d) {
+          if (!d) { petSizeFailed(prev, seq); return; }
+          if (isFinite(d.sizeMin)) petSizeMin = d.sizeMin;
+          if (isFinite(d.sizeMax)) petSizeMax = d.sizeMax;
+          if (isFinite(d.sizeStep)) petSizeStep = d.sizeStep;
+          // 磁盘事实先于序号闸门更新（与检测周期同一口径）
+          if (d.saved !== false) {
+            diskPetSize = isFinite(d.petSize) ? clampPetSize(d.petSize) : pct;
+          }
+          if (seq !== petSizeSeq) return;
+          if (d.saved === false) { petSizeFailed(prev, seq); return; }
+          if (isFinite(d.petSize)) {
+            var v = clampPetSize(d.petSize);
+            if (v !== petSize) {
+              petSize = v;
+              applyPetScale(petSize);
+              renderPetSizeLabels();
+              repushMenuRegion();
+            }
+          }
+          // Python 保存成功后把窗口高度同步好了；视口变化后再推一次形状，
+          // 别等 500ms 轮询那一拍。
+          setTimeout(function() {
+            if (typeof pushSilhouette === 'function') pushSilhouette(true);
+          }, 80);
+        }).catch(function() { petSizeFailed(prev, seq); })
+          .then(release, release);
+      } catch (err) { petSizeFailed(prev, seq); release(); }
+    }
+
+    function setPetSize(v) {
+      var next = clampPetSize(v);
+      if (next === petSize) return;
+      petSizeSeq++;                 // 新的操作立刻作废在途响应
+      petSize = next;
+      applyPetScale(petSize);
+      renderPetSizeLabels();
+      repushMenuRegion();
+      pendingPetSize = next;
+      if (sizePostTimer) clearTimeout(sizePostTimer);
+      sizePostTimer = setTimeout(function() {
+        sizePostTimer = null;
+        var target = pendingPetSize;
+        pendingPetSize = null;
+        if (target === null) return;
+        postPetSize(target, diskPetSize);
+      }, 150);
+    }
+
+    /** 打开菜单时用权威值复核一次缓存（与检测周期同构）。 */
+    function syncPetSize() {
+      var seq = ++petSizeSeq;
+      try {
+        fetch(SETTINGS_URL).then(function(r) { return r.json(); }).then(function(d) {
+          if (seq !== petSizeSeq) return;
+          if (!d) return;
+          if (isFinite(d.sizeMin)) petSizeMin = d.sizeMin;
+          if (isFinite(d.sizeMax)) petSizeMax = d.sizeMax;
+          if (isFinite(d.sizeStep)) petSizeStep = d.sizeStep;
+          if (!isFinite(d.petSize)) return;
+          var v = clampPetSize(d.petSize);
+          diskPetSize = v;
+          if (pendingPetSize !== null || petSizeInFlight > 0) {
+            renderPetSizeLabels();
+            return;
+          }
+          if (v !== petSize) {
+            petSize = v;
+            applyPetScale(petSize);
+            repushMenuRegion();
+          }
+          renderPetSizeLabels();
+        }).catch(function() {});
+      } catch (err) {}
+    }
+
     petArea.addEventListener('contextmenu', function(e) {
       e.preventDefault();
       showMenuView('main');        // 每次右键都从主菜单开始
       renderDetectLabels();        // 先用缓存值渲染，别让标签空着等网络
+      renderPetSizeLabels();
       contextMenu.classList.add('show');
       menuAnchorX = e.clientX;
       menuAnchorY = e.clientY;
@@ -2303,6 +2574,7 @@
       // 周期轮询最迟 500ms 会纠正，但与其靠运气不如显式确认。
       if (typeof pushSilhouette === 'function') setTimeout(function() { pushSilhouette(true); }, 230);
       syncDetectSec();
+      syncPetSize();
     });
     document.addEventListener('click', function() {
       if (!contextMenu.classList.contains('show')) return;
@@ -2311,14 +2583,20 @@
     // 屏蔽 frameless 窗口里的浏览器默认右键菜单（头像区已有自定义菜单）
     document.addEventListener('contextmenu', function(e) { e.preventDefault(); });
     contextMenu.addEventListener('click', function(e) {
+      // 滑动条上的按下/点击不是"菜单项"：既不能触发隐藏，也不能冒泡到
+      // document 的 click（那会把菜单直接关掉 —— 拖一下就没了）。
+      if (e.target && e.target.closest && e.target.closest('.menu-range-wrap')) {
+        e.stopPropagation();
+        return;
+      }
       // 用 closest 而不是 e.target.getAttribute：二级菜单的条目里有 <span>
       // 子节点（如「检测周期 ▸」的箭头），点到子节点时 target 不是带
       // data-action 的那个元素，直接取会拿到 null → 整个菜单静默失效。
       var el = (e.target && e.target.closest) ? e.target.closest('[data-action]') : null;
       var a = el ? el.getAttribute('data-action') : null;
 
-      if (a === 'open-tick' || a === 'back') {
-        showMenuView(a === 'open-tick' ? 'tick' : 'main');
+      if (a === 'open-tick' || a === 'open-size' || a === 'back') {
+        showMenuView(a === 'open-tick' ? 'tick' : (a === 'open-size' ? 'size' : 'main'));
         positionMenu();            // 换视图后面板尺寸变了，重新收敛进窗口
         repushMenuRegion();
         // 必须掐断冒泡：document 上的 click 监听会顺手把菜单关掉
@@ -2384,6 +2662,18 @@
       hideMenu();
     });
 
+    // 桌宠大小滑动条：拖动时 'input' 立刻缩放（本地乐观），150ms 防抖后落盘。
+    // stopPropagation 必须做 —— 事件冒泡到 contextMenu / document 会把菜单关掉。
+    (function() {
+      var sr = document.getElementById('sizeRange');
+      if (!sr) return;
+      sr.addEventListener('input', function(e) {
+        setPetSize(parseInt(sr.value, 10));
+        if (e.stopPropagation) e.stopPropagation();
+      });
+      sr.addEventListener('mousedown', function(e) { e.stopPropagation(); });
+    })();
+
     // ============ 气泡自动消失 ============
     setInterval(function() {
       var bubbles = bubbleArea.querySelectorAll('.bubble:not([data-removing])'), now = Date.now();
@@ -2396,6 +2686,7 @@
     }, 2000);
 
     // ============ 启动 ============
+    renderPetSizeLabels();
     connectSSE();
     initLive2D();
     startSilhouetteLoop();

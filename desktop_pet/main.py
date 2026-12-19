@@ -18,7 +18,7 @@ import argparse
 
 from common import (get_screen_size, get_dpi_scale, WindowAPI, load_html, start_asset_server,
                     disable_window_backdrop, fix_window_background, win_bg_mode,
-                    find_character_image)
+                    find_character_image, PET_SIZE_DEFAULT, pet_window_size)
 import live2d_assets
 
 
@@ -54,10 +54,16 @@ def main():
     #
     # 用 kwargs 而不是直接写 `detect_sec=30` 兜底：默认值只该有一个出处
     # （load_html 的签名）。import 失败就不传，让那个默认生效。
+    # 桌宠大小（0.4.3）：与检测周期一样，权威值在 standalone 的设置文件里，
+    # 这里顺手读出来注入首帧 + 算窗口高度。
     detect_kwargs = {}
+    pet_size = PET_SIZE_DEFAULT
     try:
         from standalone import load_settings
         detect_kwargs['detect_sec'] = load_settings()['detectIntervalSec']
+        # 桌宠大小（0.4.3）：同一个设置文件里的 petSize，读不到就用默认 100
+        pet_size = load_settings().get('petSize', PET_SIZE_DEFAULT)
+        detect_kwargs['pet_size'] = pet_size
     except Exception as exc:  # 读不到设置不该让窗口起不来
         print(f'[airi-desktop] WARNING: settings unavailable, using default: {exc!r}')
 
@@ -73,7 +79,8 @@ def main():
 
     screen_w, screen_h = get_screen_size()
 
-    win_w, win_h = 300, 480
+    # 桌宠大小（0.4.3）：高度随 petSize 同步（与 standalone.py 同一公式）
+    win_w, win_h = pet_window_size(pet_size)
     # ⚠️ 高度必须与 standalone.py 一致（0.3.47）。这里原来写的是 450，而
     # common.move_window 的钳制兜底默认值按 480 写（注释还特意说"两处不
     # 一致会让钳制边界差 30px"）—— standalone 也是 480，只有这个旧入口没跟上。

@@ -25,7 +25,9 @@ from urllib.parse import urlsplit, parse_qs
 
 from common import (get_screen_size, get_dpi_scale, WindowAPI, find_character_image,
                     load_html, start_asset_server, disable_window_backdrop,
-                    fix_window_background, win_bg_mode)
+                    fix_window_background, win_bg_mode,
+                    PET_SIZE_MIN, PET_SIZE_MAX, PET_SIZE_STEP, PET_SIZE_DEFAULT,
+                    pet_window_size)
 import live2d_assets
 
 # 导入 Python 后端（回复生成器）
@@ -121,7 +123,7 @@ DETECT_DEFAULT_SEC = 30   # 与扩展 petTick 的默认值保持一致
 
 #: 设置文件里**本程序认得**的键。写盘时"已知键用归一化值、未知键原样保留"
 #: 就是按这个集合分的（见 _persist_locked 的 ③-b）。
-_SETTINGS_KEYS = frozenset(('detectIntervalSec', 'openCorpusSeq'))
+_SETTINGS_KEYS = frozenset(('detectIntervalSec', 'openCorpusSeq', 'petSize'))
 
 DEFAULT_PORT = 19876      # 与扩展侧 extension.ts 的默认值必须一致
 PORT_MIN = 1
@@ -271,6 +273,26 @@ def clamp_detect_sec(value):
     return max(DETECT_MIN_SEC, min(DETECT_MAX_SEC, sec))
 
 
+def clamp_pet_size(value):
+    """把桌宠大小收敛成 [PET_SIZE_MIN, PET_SIZE_MAX] 的整数百分比；坏输入回落 100。
+
+    与 clamp_detect_sec 同一套口径（0.4.3）：
+      · 复用 _as_number → 布尔 / NaN / ±Inf / 字符串垃圾 / 数组 / 对象一律算"不可用"
+        → 回落默认 100（`"petSize": true` 不该把桌宠缩成 60% 或撑到最大）；
+      · 小数四舍五入取整（与前端 clampPetSize 的 Math.round 对齐 —— 滑块 step=5，
+        正常只会传整数，但手改文件 / 手搓 POST 什么都能进来）。
+    """
+    n = _as_number(value)
+    if n is None:
+        return PET_SIZE_DEFAULT
+    try:
+        pct = int(round(n))
+    except (TypeError, ValueError, OverflowError):
+        # 兜底：round 对有限 float 不会抛，别让这里成为第二个穿出点
+        return PET_SIZE_DEFAULT
+    return max(PET_SIZE_MIN, min(PET_SIZE_MAX, pct))
+
+
 def _as_int(value, default=0):
     """把任意输入收敛成 int（0.3.44）。
 
@@ -394,10 +416,12 @@ def load_settings():
             data = json.load(fh)
         if isinstance(data, dict):
             return {'detectIntervalSec': clamp_detect_sec(data.get('detectIntervalSec')),
-                    'openCorpusSeq': _as_seq(data.get('openCorpusSeq'))}
+                    'openCorpusSeq': _as_seq(data.get('openCorpusSeq')),
+                    'petSize': clamp_pet_size(data.get('petSize'))}
     except Exception:
         pass
-    return {'detectIntervalSec': DETECT_DEFAULT_SEC, 'openCorpusSeq': 0}
+    return {'detectIntervalSec': DETECT_DEFAULT_SEC, 'openCorpusSeq': 0,
+            'petSize': PET_SIZE_DEFAULT}
 
 
 def _raw_settings_from_disk():
@@ -430,7 +454,8 @@ def _settings_from_disk():
     if data is None:
         return None
     return {'detectIntervalSec': clamp_detect_sec(data.get('detectIntervalSec')),
-            'openCorpusSeq': _as_seq(data.get('openCorpusSeq'))}
+            'openCorpusSeq': _as_seq(data.get('openCorpusSeq')),
+            'petSize': clamp_pet_size(data.get('petSize'))}
 
 
 def save_settings(new):
@@ -556,7 +581,40 @@ def settings_payload():
     return {'detectIntervalSec': settings['detectIntervalSec'],
             'min': DETECT_MIN_SEC,
             'max': DETECT_MAX_SEC,
-            'openCorpusSeq': settings.get('openCorpusSeq', 0)}
+            'openCorpusSeq': settings.get('openCorpusSeq', 0),
+            'petSize': settings.get('petSize', PET_SIZE_DEFAULT),
+            'sizeMin': PET_SIZE_MIN,
+            'sizeMax': PET_SIZE_MAX,
+            'sizeStep': PET_SIZE_STEP}
+
+
+def apply_pet_window_size(pet_size):
+    """按桌宠大小把窗口高度对齐（保持右下角锚定不动）。
+
+    为什么在 Python 侧做（0.4.3）：设置文件的权威方是这里；POST /settings 保存
+    成功后由这里调 pywebview resize（内部 SetWindowPos，按逻辑像素换算 DPI，
+    EAST|SOUTH 锚定右下角 —— 角色脚底和窗口底边在屏幕上原地不动）。
+    前端只负责把角色缩放到新大小。
+
+    返回 (ok, detail) 仅用于日志：窗口还没建好（测试）/ 调用失败都绝不抛，
+    更不能让「保存设置」因为这个失败而返回 500。
+    """
+    win = getattr(_api_ref, '_window', None) if _api_ref is not None else None
+    if win is None:
+        return False, 'no window'
+    try:
+        w, h = pet_window_size(pet_size)
+    except Exception as exc:
+        return False, 'bad size %r: %r' % (pet_size, exc)
+    try:
+        from webview.window import FixPoint
+        win.resize(w, h, FixPoint.EAST | FixPoint.SOUTH)
+    except Exception as exc:
+        try:
+            win.resize(w, h)      # 老版本 pywebview 没有 FixPoint（默认锚定左上角）
+        except Exception as exc2:
+            return False, 'resize failed: %r / %r' % (exc, exc2)
+    return True, 'w=%d h=%d' % (w, h)
 
 
 # ---------------------------------------------------------------------------
@@ -1897,6 +1955,26 @@ class AiriHandler(BaseHTTPRequestHandler):
                 self._json_response({'ok': True, 'openCorpusSeq': seq,
                                      'saved': saved})
                 return
+            if 'petSize' in msg:
+                # 「桌宠大小」（0.4.3）：只认这一个键，与 detectIntervalSec 同构。
+                # 坏值夹回 60~160 / 回落 100（clamp_pet_size），落盘失败回滚内存。
+                with settings_lock:
+                    prev_size = settings.get('petSize', PET_SIZE_DEFAULT)
+                    cur_size = clamp_pet_size(msg.get('petSize'))
+                    saved = _persist_locked('petSize', cur_size)
+                    if not saved:
+                        log('[airi-settings] save failed -> reverted petSize to %d%%'
+                            % prev_size)
+                if cur_size != prev_size or not saved:
+                    log('[airi-settings] pet size %d%% -> %d%% (saved=%s)'
+                        % (prev_size, cur_size, saved))
+                if saved:
+                    # 窗口高度跟着变（保持右下角）。失败只留痕，不影响设置响应。
+                    wok, wdetail = apply_pet_window_size(cur_size)
+                    log('[airi-settings] pet window resize %d%%: ok=%s (%s)'
+                        % (cur_size, wok, wdetail))
+                self._json_response(dict(settings_payload(), saved=saved))
+                return
             if 'detectIntervalSec' not in msg:
                 # 这条路径没有"把文本当消息说话"的语义（区别于 /push），
                 # 拿不准就当坏请求，别顺手改掉用户设好的值。
@@ -2063,7 +2141,8 @@ def main(port=None):
     log(f'[airi-live2d] character card {card}')
 
     html = load_html(PORT, char_img, live2d=l2d_ok, silhouette=sil, card=card,
-                     detect_sec=settings['detectIntervalSec'])
+                     detect_sec=settings['detectIntervalSec'],
+                     pet_size=settings.get('petSize', PET_SIZE_DEFAULT))
     if not html:
         # load_html 返回 None = ui.html 读不出来。以前这里会直接抛异常，
         # traceback 进 stderr 被扩展丢掉，用户只看到"点了没反应"（0.3.38）。
@@ -2102,7 +2181,8 @@ def main(port=None):
     os.environ['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = _merge_webview2_args(
         os.environ.get('WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', ''))
     screen_w, screen_h = get_screen_size()
-    win_w, win_h = 300, 480
+    # 桌宠大小（0.4.3）：窗口高度随 petSize 同步（100%=480；60%=396；160%=606）。
+    win_w, win_h = pet_window_size(settings.get('petSize', PET_SIZE_DEFAULT))
     # get_screen_size() 是物理像素，pywebview 的 create_window(x=,y=) 按
     # 逻辑像素消费（内部乘 DPI scale 转物理）—— 直接传会把坐标放大 scale
     # 倍：150% 缩放 + 2560 主屏时 x=2220 被放到物理 3330，单屏下窗口整个
@@ -2206,6 +2286,8 @@ if __name__ == '__main__':
     log('[airi-settings] detect interval = %ds (min=%d max=%d, file=%s)'
         % (settings['detectIntervalSec'], DETECT_MIN_SEC, DETECT_MAX_SEC,
            SETTINGS_PATH))
+    log('[airi-settings] pet size = %d%% (min=%d max=%d)'
+        % (settings.get('petSize', PET_SIZE_DEFAULT), PET_SIZE_MIN, PET_SIZE_MAX))
     if corpus is not None:
         # 语料模块的内部日志（读盘失败/丢弃了多少条）接到这份排障日志上。
         # 用户改了语料说"怎么没生效"时，答案就在这几行里。

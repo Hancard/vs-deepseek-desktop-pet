@@ -75,7 +75,9 @@ html = (html
         .replace('{{CHARACTER_IMAGE}}', 'assets/character.png')
         .replace('{{LIVE2D_ENABLED}}', 'true')
         .replace('{{SILHOUETTE}}', 'true')
-        .replace('{{CHAR_CARD}}', 'square'))
+        .replace('{{CHAR_CARD}}', 'square')
+        .replace('{{DETECT_INTERVAL_SEC}}', '30')
+        .replace('{{PET_SIZE}}', '100'))
 
 assert '</body>' in html
 for name, boot in (('_probe_a.html', COMMON + BOOT_A), ('_probe_b.html', COMMON + BOOT_B)):
