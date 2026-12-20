@@ -1,5 +1,68 @@
 # Change Log
 
+## [0.4.4] — 2026-12-20
+
+### Fixed
+
+- **启动时真实窗口是 284×441（不是 300×480）—— 第一次拖「桌宠大小」会跳一下**
+  （`desktop_pet/common.py` / `standalone.py` / `main.py`）
+
+  pywebview winforms 建窗时先 `Form.Size = Size(300, 480)`，那一刻
+  `resizable=False` 让 FormBorderStyle 还是 FixedSingle（Size 含边框）；
+  紧接着 `frameless=True` 把边框换成 None 时 WinForms 保留的是**客户区**，
+  真实顶层窗口于是变成 **284×441**（宽少 16、高少 39）。实测（真 pywebview
+  窗口 + GetWindowRect，0.4.3 代码）：
+
+  ```
+  启动（100%）          pos=(1580,480) size=284x441
+  POST petSize=100      pos=(1564,441) size=300x480   ← 同一个值也跳
+  POST petSize=105      pos=(1564,430) size=300x491
+  POST petSize=150      pos=(1564,336) size=300x585
+  POST petSize=100      pos=(1564,441) size=300x480   ← 回不到启动时的大小
+  ```
+
+  后果两条：
+  1. 0.4.3 的 `pet_window_size(100) = (300, 480)` 与启动实际 284×441 不一致 ——
+     第一次动「桌宠大小」（哪怕把 100 再提交一次）窗口就按公式 resize，
+     宽度 +16、高度比公式值再跳 39；拖回 100% 也回不到启动时那个大小。
+  2. 落点 x/y 本来按 300×480 算（右边距 40 / 下边距 120），实际 284×441 让
+     它们变成 56 / 159。
+
+  修法：新增 `common.resize_window_to_pet_size(window, pet_size, keep_corner)`；
+  启动后在窗口 shown 时按 `pet_window_size(petSize)` 再 resize 一次，**锚左上角**
+  （`keep_corner=False` → `window.resize(w, h)` 默认 NORTH|WEST；落点 x/y 本来
+  就按目标 w/h 算，于是右边距/下边距精确恢复 40/120）。两处入口都做：
+  - `standalone.py`：`_normalize_initial_size()` 以 daemon 线程在
+    `webview.start()` 前启动（`Window.resize` 的 `@_shown_call` 在 shown 前会
+    等事件最多 20s，不能堵在 start 后面）；`apply_pet_window_size` 加
+    `keep_corner=True` 参数并委托新 helper（POST 滑块那条仍锚右下角）。
+  - `main.py` 旧入口同样归一（`import threading` + 同一 helper）。
+
+  修复后实测（同一台机器）：
+
+  ```
+  启动（100%）          pos=(1580,480) size=300x480   （右边距 40 / 下边距 120）
+  POST petSize=100      pos=(1580,480) size=300x480   （不再跳）
+  POST petSize=105      pos=(1580,469) size=300x491   （右下角锚定）
+  POST petSize=150      pos=(1580,375) size=300x585
+  POST petSize=100      pos=(1580,480) size=300x480
+  带 petSize=150 启动    pos=(1580,375) size=300x585
+  带 petSize=60 启动     pos=(1580,564) size=300x396
+  旧入口 main.py(130%)   pos=(1580,417) size=300x543
+  ```
+
+### Tests
+
+- 新增 `live2d_probe/test_pet_058.py`（17 条）：A 段静态 7（helper 存在 / 两入口
+  归一化线程都在 start 前且 daemon / keep_corner 方向）、B 段单元 7（2 参 vs
+  3 参 FixPoint=12、60/100/150 尺寸、None、无 FixPoint 回落 2 参、resize 抛错
+  不冒）、C 段 standalone 3（keep_corner 两路 + 无窗口 (False,'no window')）。
+- 判断力：回滚 `common.py` / `standalone.py` / `main.py` → **2 PASS / 8 FAIL**；
+  恢复后 17 PASS / 0 FAIL。
+- 真 pywebview 窗口验证（非单测，`GetWindowRect` 实测）：启动 / 四档 POST /
+  带 150 与 60 启动 / 旧入口 main.py 的窗口矩形均符合上面那张表。
+- 全量回归 **45/45、rc=0**。
+
 ## [0.4.3] — 2026-12-19
 
 ### Added
