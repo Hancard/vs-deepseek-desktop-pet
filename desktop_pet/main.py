@@ -15,10 +15,12 @@ HTTP 服务器），接收消息并显示为可拖动的透明无边框桌面窗
 
 import sys
 import argparse
+import threading
 
 from common import (get_screen_size, get_dpi_scale, WindowAPI, load_html, start_asset_server,
                     disable_window_backdrop, fix_window_background, win_bg_mode,
-                    find_character_image, PET_SIZE_DEFAULT, pet_window_size)
+                    find_character_image, PET_SIZE_DEFAULT, pet_window_size,
+                    resize_window_to_pet_size)
 import live2d_assets
 
 
@@ -153,6 +155,15 @@ def main():
             time.sleep(0.25)
         print(f'[airi-winbg] WARNING: 没能处理 Form 底色（{detail}）')
 
+    # 0.4.4：启动尺寸归一化（保持左上角）—— pywebview frameless 后真实窗口是
+    # 284×441 而不是 300×480，详见 common.resize_window_to_pet_size。独立线程：
+    # window.resize 在 shown 之前会等事件，不能挡住 webview.start。
+    def _normalize_initial_size():
+        ok_n, detail_n = resize_window_to_pet_size(window, pet_size,
+                                                  keep_corner=False)
+        print(f'[airi-window] initial size {pet_size}%: ok={ok_n} ({detail_n})')
+
+    threading.Thread(target=_normalize_initial_size, daemon=True).start()
     webview.start(_after_window_ready, debug=False)
 
 

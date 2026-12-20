@@ -27,7 +27,7 @@ from common import (get_screen_size, get_dpi_scale, WindowAPI, find_character_im
                     load_html, start_asset_server, disable_window_backdrop,
                     fix_window_background, win_bg_mode,
                     PET_SIZE_MIN, PET_SIZE_MAX, PET_SIZE_STEP, PET_SIZE_DEFAULT,
-                    pet_window_size)
+                    pet_window_size, resize_window_to_pet_size)
 import live2d_assets
 
 # 导入 Python 后端（回复生成器）
@@ -588,13 +588,17 @@ def settings_payload():
             'sizeStep': PET_SIZE_STEP}
 
 
-def apply_pet_window_size(pet_size):
-    """按桌宠大小把窗口高度对齐（保持右下角锚定不动）。
+def apply_pet_window_size(pet_size, keep_corner=True):
+    """按桌宠大小把窗口高度对齐（默认保持右下角锚定不动）。
 
     为什么在 Python 侧做（0.4.3）：设置文件的权威方是这里；POST /settings 保存
     成功后由这里调 pywebview resize（内部 SetWindowPos，按逻辑像素换算 DPI，
     EAST|SOUTH 锚定右下角 —— 角色脚底和窗口底边在屏幕上原地不动）。
     前端只负责把角色缩放到新大小。
+
+    0.4.4：`keep_corner=False` 走锚左上角的同一套（启动归一化用 —— pywebview
+    frameless 后真实窗口是 284×441 而不是 300×480，见
+    common.resize_window_to_pet_size 的注释）。
 
     返回 (ok, detail) 仅用于日志：窗口还没建好（测试）/ 调用失败都绝不抛，
     更不能让「保存设置」因为这个失败而返回 500。
@@ -602,19 +606,7 @@ def apply_pet_window_size(pet_size):
     win = getattr(_api_ref, '_window', None) if _api_ref is not None else None
     if win is None:
         return False, 'no window'
-    try:
-        w, h = pet_window_size(pet_size)
-    except Exception as exc:
-        return False, 'bad size %r: %r' % (pet_size, exc)
-    try:
-        from webview.window import FixPoint
-        win.resize(w, h, FixPoint.EAST | FixPoint.SOUTH)
-    except Exception as exc:
-        try:
-            win.resize(w, h)      # 老版本 pywebview 没有 FixPoint（默认锚定左上角）
-        except Exception as exc2:
-            return False, 'resize failed: %r / %r' % (exc, exc2)
-    return True, 'w=%d h=%d' % (w, h)
+    return resize_window_to_pet_size(win, pet_size, keep_corner=keep_corner)
 
 
 # ---------------------------------------------------------------------------
@@ -2255,6 +2247,21 @@ def main(port=None):
         log(f'[airi-winbg] WARNING: 没能处理 Form 底色（{detail}）—— '
             '气泡/名牌周围可能还会有一圈浅色方块')
 
+    # ⚠️ 0.4.4：启动尺寸归一化（详见 common.resize_window_to_pet_size）。
+    # pywebview 建窗时把 300×480 当**含边框**的窗口尺寸（resizable=False →
+    # FormBorderStyle.FixedSingle），随后 frameless 换成 None 时 WinForms 保留
+    # 的是客户区 —— 实测真实窗口只有 284×441。不归一的话第一次动「桌宠大小」
+    # 会跳一下（284×441 → 公式尺寸），启动时实际右边距/下边距也比公式算的
+    # 40/120 各多 16/39 px。锚**左上角**：落点 x/y 本来就是按 pet_window_size()
+    # 的 w/h 算的。放独立 daemon 线程 —— window.resize 在窗口 shown 之前会等
+    # 事件（最多 20s），不能把 webview.start 堵在它后面。
+    def _normalize_initial_size():
+        _pct = settings.get('petSize', PET_SIZE_DEFAULT)
+        ok_n, detail_n = apply_pet_window_size(_pct, keep_corner=False)
+        log('[airi-window] initial size %d%%: ok=%s (%s)'
+            % (_pct, ok_n, detail_n))
+
+    threading.Thread(target=_normalize_initial_size, daemon=True).start()
     log('[airi-standalone] Desktop pet starting...')
     try:
         webview.start(_after_window_ready, debug=False)

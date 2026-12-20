@@ -177,6 +177,45 @@ def pet_window_size(pet_size):
     return PET_BASE_W, h
 
 
+def resize_window_to_pet_size(window, pet_size, keep_corner=True):
+    """把 pywebview 窗口缩放到 pet_window_size(pet_size) 的尺寸（0.4.4）。
+
+    keep_corner=True  —— 锚定右下角（拖「桌宠大小」滑动条时角色脚底不动）。
+    keep_corner=False —— 锚定左上角（启动归一化：窗口落点 x/y 本来就是按
+                        pet_window_size() 的 w/h 算的，锚左上角才能让右边距/
+                        下边距精确等于 40 / 120，而不是被实际尺寸差带走）。
+
+    ⚠️ 为什么启动时必须再归一一次（0.4.4 实测）：pywebview 建窗时先把
+    `Form.Size` 设成 300×480，而那一刻 resizable=False 让 FormBorderStyle
+    还是 FixedSingle（有边框）—— Size 是含边框的外框；紧接着 frameless=True
+    把边框换成 None，WinForms 保留的是**客户区**，于是真实窗口变成 284×441
+    （宽差 16、高差 39，实测 GetWindowRect）。不归一的话：100% 启动是
+    284×441，第一次拖滑块却按公式直接设成 300×480+（宽 +16、高再跳 39），
+    拖回 100% 也回不到启动时那个大小；启动时实际的右边距/下边距也比
+    公式算的 40/120 各多 16/39 px。
+
+    @returns (ok, detail)；window=None / 调用失败只返回 False，绝不抛。
+    """
+    if window is None:
+        return False, 'no window'
+    try:
+        w, h = pet_window_size(pet_size)
+    except Exception as exc:
+        return False, 'bad size %r: %r' % (pet_size, exc)
+    try:
+        if keep_corner:
+            try:
+                from webview.window import FixPoint
+                window.resize(w, h, FixPoint.EAST | FixPoint.SOUTH)
+            except Exception:
+                window.resize(w, h)    # 老版本 pywebview 没有 FixPoint（左上锚定）
+        else:
+            window.resize(w, h)        # 默认 NORTH|WEST：保持左上角
+        return True, 'w=%d h=%d%s' % (w, h, '' if keep_corner else ' (top-left)')
+    except Exception as exc:
+        return False, 'resize failed: %r' % (exc,)
+
+
 # ---------------------------------------------------------------------------
 # 窗口控制（pywebview js_api）
 # ---------------------------------------------------------------------------
