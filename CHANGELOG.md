@@ -1,5 +1,62 @@
 # Change Log
 
+## [0.4.5] — 2026-12-21
+
+### Fixed
+
+- **拖「桌宠大小」时蓝色水族箱底板和桌宠本体相互脱离**
+  （`desktop_pet/ui.html` · `updateCharCard`）
+
+  底板 `.character-card` 是 `position: fixed`，位置来自 `updateCharCard` 对
+  角色 canvas alpha 的 6 次采样并集，采满后**锁定**（`cardSamples >=
+  CARD_SAMPLES` 直接 return）。而并集存的是**视口坐标**。拖滑块时：
+
+  1. `applyPetScale()` 先把采样计数打回 5 并立刻 `pushSilhouette(true)`；
+     此时 Python 侧的窗口 resize 还要等 150ms 防抖 + POST，所以底板按**旧视口**
+     落位并**立刻重新锁定**；
+  2. Python 随后把窗口改成 `300 × (480 + 210×(s−1))`（EAST|SOUTH 锚右下角）。
+     页面 `body` 是 `justify-content:flex-end` 底部对齐：角色在屏幕上的位置不动，
+     但在**视口坐标**里整体平移了 `Δvh`；
+  3. `resize` 事件再次 `pushSilhouette(true)` → `updateCharCard` 已锁定 → 直接
+     return → `fixed` 底板停在旧坐标，与角色错开整个窗口高度差。
+
+  无头 Chrome + CDP 实测（真实 `ui.html` + 假 alpha 矩形，300×480 → 150% →
+  300×585，模拟拖动 + 窗口 resize）：
+
+  ```
+  修复前
+    100% @300×480  char.top=217  card.top=211   （偏移 -6）
+    150% 窗口仍 480 char.top=112  card.top=106   （偏移 -6）
+    窗口 → 585      char.top=217  card.top=106   （偏移 -111，差 105px；卡底还差 99px）
+  修复后
+    窗口 → 585      char.top=217  card.top=211   （偏移 -6）
+    回到 100% @480  char.top=217  card.top=211   （偏移 -6）
+    60% @300×396    char.top=217  card.top=211   （偏移 -6）
+  ```
+
+  修法：`cardUnion` 改存**相对 `.character-slot`（`#charSlot`）的局部坐标**，
+  落位时再加回当前锚点的视口坐标；**已锁定的分支也不再直接 return**，每次仍按
+  当前锚点重新落位（`_cardShown` 守卫确保首次显示已发生）。这样锁定语义
+  （不跟 idle 摆动每 500ms 抖动）不变，但窗口 resize / 布局整体平移时底板跟着
+  角色走。首次显示后的补推仍只在 `_cardShown` 从 false 变 true 时排一次
+  `setTimeout`，避免锁定后每次重定位都回调 `pushSilhouette` 形成自激循环。
+
+### Tests
+
+- 新增 `live2d_probe/test_pet_059.py`（20 条）：A 段静态 8（锚点取 `#charSlot` /
+  并集相对锚点 / 锁定分支继续落位 / `_cardShown` 补推守卫 / `all` 模式名牌
+  并集相对化）；B 段 Node 行为仿真 9（抽 `updateCharCard` 原文 + 假 DOM 几何
+  随视口变化：六次采样落位、锁定后 idle 摆动不动、窗口变高 +105 / 变宽 +40
+  后跟随、60% 缩放重置按 146×146 落位、缩小窗口到 396 仍贴角色、无额外
+  `setTimeout`、视口 0 时 20 次失败封顶不显示）；C 段链路 3（页面有
+  `#charSlot`、resize 仍推 `pushSilhouette(true)`、`updateCharCard` 仍在
+  `collectUiRects` 之前调用）。
+- 判断力：回滚 `desktop_pet/ui.html` → **9 PASS / 11 FAIL**（B3/B4/B6 实测
+  底板不跟随）；恢复后 20 PASS / 0 FAIL。
+- 无头 Chrome + CDP 几何复测（非单测）：修复前 150% resize 后偏移 -111，
+  修复后 -6；缩小 / 来回切换均保持 -6。
+- 全量回归 **46/46、rc=0**。
+
 ## [0.4.4] — 2026-12-20
 
 ### Fixed
