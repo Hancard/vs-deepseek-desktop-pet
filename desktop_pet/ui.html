@@ -1831,74 +1831,109 @@
 
     function updateCharCard(rects) {
       if (CHAR_CARD === 'off' || !charCard || !rects || !rects.length) return;
-      if (cardSamples >= CARD_SAMPLES) return;   // 已锁定：卡不动了
 
-      var u = cardUnion;
-      for (var i = 0; i < rects.length; i++) {
-        var r = rects[i];
-        if (!u) u = cardUnion = [r[0], r[1], r[2], r[3]];
-        if (r[0] < u[0]) u[0] = r[0];
-        if (r[1] < u[1]) u[1] = r[1];
-        if (r[2] > u[2]) u[2] = r[2];
-        if (r[3] > u[3]) u[3] = r[3];
-      }
-      if (!u) return;
-      // === 'all'：把名牌/状态也包进同一张卡 ===
-      // 为什么需要这个模式：用户截图里名牌（Airi / online）背后也有一块浅色方块。
-      // 它的成因在 headless Chrome 里复现不出来（Chrome 完全不画那块），所以我
-      // 没法保证一定修掉。把它们并进一张白卡之后，**即使那块还在也看不见了** ——
-      // 白底上的白块等于不存在。属于"用设计把不确定性兜住"。
-      if (CHAR_CARD === 'all') {
-        var extra = [document.querySelector('.pet-name'),
-                     document.querySelector('.pet-status')];
-        for (var k = 0; k < extra.length; k++) {
-          if (!extra[k]) continue;
-          var er = extra[k].getBoundingClientRect();
-          if (er.width < 1 || er.height < 1) continue;
-          if (er.left < u[0]) u[0] = er.left;
-          if (er.top < u[1]) u[1] = er.top;
-          if (er.right > u[2]) u[2] = er.right;
-          if (er.bottom > u[3]) u[3] = er.bottom;
+      // 锚点：.character-slot 的视口坐标（0.4.5）。cardUnion 存的是**相对锚点**
+      // 的局部坐标 —— 之前存的是视口坐标，而底板是 position:fixed，窗口被
+      // Python 按桌宠大小改高/改矮后，页面布局里的角色跟着新视口整体平移
+      // （body justify-content:flex-end，底边锚定），fixed 的底板却还停在
+      // 旧视口坐标上；采样又早已锁定（cardSamples >= CARD_SAMPLES 直接 return），
+      // 于是底板和角色错开整个窗口高度差 —— 越拖越离谱（实测 150% 时差 105px）。
+      // 改成局部坐标 + 每次落位都按当前锚点重新换算：resize 事件里
+      // pushSilhouette(true) 会再次走到这里，锁定的"不抖动"语义不变。
+      // 用 slot 而不是 canvas/charBox：slot 没有 idleSway 旋转 / scale 的包围盒抖动。
+      var anchorL = 0, anchorT = 0;
+      try {
+        var slotEl = (typeof document !== 'undefined' &&
+                      typeof document.getElementById === 'function')
+          ? document.getElementById('charSlot') : null;
+        if (slotEl && typeof slotEl.getBoundingClientRect === 'function') {
+          var ar = slotEl.getBoundingClientRect();
+          if (ar && isFinite(ar.left) && isFinite(ar.top)) {
+            anchorL = ar.left; anchorT = ar.top;
+          }
         }
+      } catch (err) {}
+
+      if (cardSamples >= CARD_SAMPLES) {
+        // 已锁定：不重新采样（避免 idle 摆动让卡每 500ms 抖一下），
+        // 但每次仍按当前锚点把已锁定的并集重新落位 —— 窗口 resize 时
+        // 角色在视口里的位置变了，卡必须跟着走。
+        if (!charCard._cardShown) return;
+      } else {
+        var u = cardUnion;
+        for (var i = 0; i < rects.length; i++) {
+          var r = rects[i];
+          var rl = r[0] - anchorL, rt = r[1] - anchorT;
+          var rr = r[2] - anchorL, rb = r[3] - anchorT;
+          if (!u) u = cardUnion = [rl, rt, rr, rb];
+          if (rl < u[0]) u[0] = rl;
+          if (rt < u[1]) u[1] = rt;
+          if (rr > u[2]) u[2] = rr;
+          if (rb > u[3]) u[3] = rb;
+        }
+        if (!u) return;
+        // === 'all'：把名牌/状态也包进同一张卡 ===
+        // 为什么需要这个模式：用户截图里名牌（Airi / online）背后也有一块浅色方块。
+        // 它的成因在 headless Chrome 里复现不出来（Chrome 完全不画那块），所以我
+        // 没法保证一定修掉。把它们并进一张白卡之后，**即使那块还在也看不见了** ——
+        // 白底上的白块等于不存在。属于"用设计把不确定性兜住"。
+        if (CHAR_CARD === 'all') {
+          var extra = [document.querySelector('.pet-name'),
+                       document.querySelector('.pet-status')];
+          for (var k = 0; k < extra.length; k++) {
+            if (!extra[k]) continue;
+            var er = extra[k].getBoundingClientRect();
+            if (er.width < 1 || er.height < 1) continue;
+            if (er.left - anchorL < u[0]) u[0] = er.left - anchorL;
+            if (er.top - anchorT < u[1]) u[1] = er.top - anchorT;
+            if (er.right - anchorL > u[2]) u[2] = er.right - anchorL;
+            if (er.bottom - anchorT > u[3]) u[3] = er.bottom - anchorT;
+          }
+        }
+        // ⚠️ 为什么要取并集再锁定，而不是每次跟着角色走：
+        // 模型一直在做 idle 动作（呼吸/微摆），外接框每次都会差几个像素。
+        // 卡跟着变 = 每 500ms 抖一下，比白边本身难看得多。
+        // 先采几次取并集（= 把摆动范围整个包住），然后焊死。
+        var vw = document.documentElement.clientWidth || window.innerWidth || 0;
+        var vh = document.documentElement.clientHeight || window.innerHeight || 0;
+        // ⚠️ 0.3.41 —— 以前这两条失败分支写的是 `cardSamples = CARD_SAMPLES - 1`
+        // （回退到 5），于是下一轮 `cardSamples >= CARD_SAMPLES` 又是 false，
+        // **永远锁不定**：只要视口尺寸恒取不到（窗口还没创建完 / 极端 DPI），
+        // 每 500ms 就重跑一次完整的 characterRects()（两次全画布 readPixels +
+        // drawImage），永久 CPU 空转，cardUnion 还会随 idle 呼吸一直并集膨胀。
+        // 改成"失败次数封顶"：重试 20 次仍不行就彻底放弃并锁定。
+        if (!vw || !vh) { if (++cardFailures >= CARD_MAX_FAILURES) cardSamples = CARD_SAMPLES; return; }
+        if (!(u[2] > u[0]) || !(u[3] > u[1])) { if (++cardFailures >= CARD_MAX_FAILURES) cardSamples = CARD_SAMPLES; return; }
+        cardFailures = 0;
+
+        // ⚠️ 采样计数只在**成功**时递增（0.3.43）。以前是"先 +1 再判是否到 6"，
+        // 于是第 6 次一旦失败，cardSamples 已经停在 6 → 函数开头那句
+        // `if (cardSamples >= CARD_SAMPLES) return` 把后续每次调用都挡回，
+        // cardFailures 永远到不了 20 —— 注释承诺的"重试 20 次再放弃"是死代码，
+        // 实际行为是"第一次失败就永久锁定"：本次会话再也不画角色底板，
+        // 而 updateCharCard 全函数一条日志都没有，用户只看到白卡没了。
+        cardSamples++;
+        if (cardSamples < CARD_SAMPLES) return;
       }
-      // ⚠️ 为什么要取并集再锁定，而不是每次跟着角色走：
-      // 模型一直在做 idle 动作（呼吸/微摆），外接框每次都会差几个像素。
-      // 卡跟着变 = 每 500ms 抖一下，比白边本身难看得多。
-      // 先采几次取并集（= 把摆动范围整个包住），然后焊死。
-      var vw = document.documentElement.clientWidth || window.innerWidth || 0;
-      var vh = document.documentElement.clientHeight || window.innerHeight || 0;
-      // ⚠️ 0.3.41 —— 以前这两条失败分支写的是 `cardSamples = CARD_SAMPLES - 1`
-      // （回退到 5），于是下一轮 `cardSamples >= CARD_SAMPLES` 又是 false，
-      // **永远锁不定**：只要视口尺寸恒取不到（窗口还没创建完 / 极端 DPI），
-      // 每 500ms 就重跑一次完整的 characterRects()（两次全画布 readPixels +
-      // drawImage），永久 CPU 空转，cardUnion 还会随 idle 呼吸一直并集膨胀。
-      // 改成"失败次数封顶"：重试 20 次仍不行就彻底放弃并锁定。
-      if (!vw || !vh) { if (++cardFailures >= CARD_MAX_FAILURES) cardSamples = CARD_SAMPLES; return; }
-      if (!(u[2] > u[0]) || !(u[3] > u[1])) { if (++cardFailures >= CARD_MAX_FAILURES) cardSamples = CARD_SAMPLES; return; }
-      cardFailures = 0;
 
-      // ⚠️ 采样计数只在**成功**时递增（0.3.43）。以前是"先 +1 再判是否到 6"，
-      // 于是第 6 次一旦失败，cardSamples 已经停在 6 → 函数开头那句
-      // `if (cardSamples >= CARD_SAMPLES) return` 把后续每次调用都挡回，
-      // cardFailures 永远到不了 20 —— 注释承诺的"重试 20 次再放弃"是死代码，
-      // 实际行为是"第一次失败就永久锁定"：本次会话再也不画角色底板，
-      // 而 updateCharCard 全函数一条日志都没有，用户只看到白卡没了。
-      cardSamples++;
-      if (cardSamples < CARD_SAMPLES) return;
-
+      var u2 = cardUnion;
+      if (!u2 || !(u2[2] > u2[0]) || !(u2[3] > u2[1])) return;
+      var vw2 = document.documentElement.clientWidth || window.innerWidth || 0;
+      var vh2 = document.documentElement.clientHeight || window.innerHeight || 0;
+      if (!vw2 || !vh2) return;
       var pad = (CHAR_CARD === 'all') ? CARD_PAD_ALL : CARD_PAD;
-      var w = (u[2] - u[0]) + pad * 2;
-      var h = (u[3] - u[1]) + pad * 2;
-      var cx = (u[0] + u[2]) / 2, cy = (u[1] + u[3]) / 2;
+      var w = (u2[2] - u2[0]) + pad * 2;
+      var h = (u2[3] - u2[1]) + pad * 2;
+      var cx = anchorL + (u2[0] + u2[2]) / 2, cy = anchorT + (u2[1] + u2[3]) / 2;
       if (CHAR_CARD === 'square') {
         var side = Math.max(w, h);
         w = h = side;
       }
       // 夹进视口：卡片超出视口会被 region 切掉，看起来像缺了一块
-      w = Math.min(w, vw);
-      h = Math.min(h, vh);
-      var left = Math.round(Math.min(Math.max(cx - w / 2, 0), Math.max(vw - w, 0)));
-      var top = Math.round(Math.min(Math.max(cy - h / 2, 0), Math.max(vh - h, 0)));
+      w = Math.min(w, vw2);
+      h = Math.min(h, vh2);
+      var left = Math.round(Math.min(Math.max(cx - w / 2, 0), Math.max(vw2 - w, 0)));
+      var top = Math.round(Math.min(Math.max(cy - h / 2, 0), Math.max(vh2 - h, 0)));
       w = Math.round(w);
       h = Math.round(h);
 
@@ -1907,11 +1942,16 @@
       charCard.style.width = w + 'px';
       charCard.style.height = h + 'px';
       if (CHAR_CARD === 'frame') document.body.classList.add('card-frame');
+      var wasShown = !!charCard._cardShown;
+      charCard._cardShown = true;
       document.body.classList.add('card-on');
 
       // 底板一出现，窗口形状里就多了一块 —— 必须立刻重推一次，
       // 否则要等下一次轮询，那一瞬间卡会被 region 裁掉。
-      if (typeof pushSilhouette === 'function') {
+      // 只在首次显示时补推：锁定后的重定位发生在 pushSilhouette 内部
+      // （updateCharCard 在 collectUiRects 之前），不能再 setTimeout 回调
+      // 自己，否则会形成每拍自激的死循环。
+      if (!wasShown && typeof pushSilhouette === 'function') {
         setTimeout(function() { pushSilhouette(true); }, 0);
       }
     }
