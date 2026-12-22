@@ -1595,8 +1595,21 @@
 
     // 窗口被 Python 侧按桌宠大小改高/改矮（或系统 DPI 变化）时：
     // 菜单要重新收敛进新视口，region 要按新视口重推。
+    // ⚠️ 0.4.6：桌宠窗口是**右下角锚定**缩放的 —— 屏幕上的同一个点在新视口里的
+    // 坐标会平移 (Δw, Δh)。menuAnchorX/Y 存的是打开菜单那一刻的视口坐标，不
+    // 跟着平移的话 positionMenu 会按旧坐标重排，菜单整体离开光标（实测拖
+    // 大小到 150% 时「桌宠大小」面板 fromBottom 从 4 变 104，屏幕上飘走
+    // 100px，滑块从指下滑掉）。
+    var lastWinW = window.innerWidth, lastWinH = window.innerHeight;
     window.addEventListener('resize', function() {
-      if (contextMenu.classList.contains('show')) positionMenu();
+      var nw = window.innerWidth, nh = window.innerHeight;
+      var dw = nw - lastWinW, dh = nh - lastWinH;
+      lastWinW = nw; lastWinH = nh;
+      if (contextMenu.classList.contains('show')) {
+        menuAnchorX += dw;
+        menuAnchorY += dh;
+        positionMenu();
+      }
       if (typeof pushSilhouette === 'function') pushSilhouette(true);
     });
 
@@ -2292,6 +2305,11 @@
      *  把界面**弹回旧值**——而服务端其实已经是新值了，界面开始说谎。
      *  统一用自增 seq：只接受"我发出时序号最大的那个"响应。 */
     var settingsSeq = 0;
+    // 写操作自己的序号（0.4.6）：失败回滚只认"有没有更新的写/输入"，
+    // 不能被右键菜单顺手发的同步 GET 作废（它虽然也涨 settingsSeq 来压旧
+    // GET 的响应，但它只是读；旧写法拿 settingsSeq 当闸门，POST 在途时再
+    // 右键，保存失败就直接 return —— 不回滚也不提示，界面停在乐观值）。
+    var detectWriteSeq = 0;
     var detectPostTimer = null;
     var pendingDetectSec = null;
     /** 已发出、还没收到响应的 POST 条数（0.3.46）。
@@ -2307,9 +2325,13 @@
     // 无论中间连点多少下、间隔多久，回滚目标永远是磁盘上真实生效的那个。
     var diskDetectSec = detectSec;
 
-    function detectFailed(prev, seq) {
-      if (seq !== settingsSeq) return;   // 已经有更新的操作了，别抢它的结果
-      detectSec = prev;                  // 回滚，别让界面停在一个假值上
+    function detectFailed(prev, seq, writeSeq) {
+      // 0.4.6：判据是**写序号**而不是 settingsSeq —— 菜单同步 GET 也会涨
+      // settingsSeq，但它只是读；POST 在途时右键开菜单（syncDetectSec）
+      // 后保存失败，旧写法 `seq !== settingsSeq` 直接 return，界面停在
+      // 乐观值、磁盘没变，还少了"没保存成功"的提示。
+      if (writeSeq !== detectWriteSeq) return;
+      detectSec = diskDetectSec;         // 回到最后确认落盘的值（不是发请求时的快照）
       renderDetectLabels();
       repushMenuRegion();
       try { showBubble('周期没保存成功…再试一次？', true); } catch (e) {}
@@ -2317,6 +2339,7 @@
 
     function postDetectSec(sec, prev) {
       var seq = ++settingsSeq;
+      var writeSeq = detectWriteSeq;     // 这次 POST 属于哪一次用户写（0.4.6）
       // ⚠️ 在途计数必须在发请求**之前**加一，并且用**一个**收尾出口减回来
       // （0.3.46）。上面那个 .then 里有三个提前 return 分支，逐个 return
       // 前减一必然漏一个 —— 漏掉的后果是 postInFlight 永远 > 0，之后每次
@@ -2334,7 +2357,7 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ detectIntervalSec: sec })
         }).then(function(r) { return r.json(); }).then(function(d) {
-          if (!d) { detectFailed(prev, seq); return; }
+          if (!d) { detectFailed(prev, seq, writeSeq); return; }
           if (isFinite(d.min)) detectMin = d.min;
           if (isFinite(d.max)) detectMax = d.max;
           // ⚠️ "磁盘上到底是多少"是**事实**，与这次响应有没有过期无关，
@@ -2350,15 +2373,15 @@
           }
           // 序号闸门只保护**界面**（回滚 / 对齐当前值），不保护磁盘事实
           if (seq !== settingsSeq) return;
-          if (d.saved === false) { detectFailed(prev, seq); return; }
+          if (d.saved === false) { detectFailed(prev, seq, writeSeq); return; }
           // 服务端才是权威（它夹过值）：不一致就对齐回来，别让界面说谎
           if (isFinite(d.detectIntervalSec)) {
             var v = clampDetect(d.detectIntervalSec);
             if (v !== detectSec) { detectSec = v; renderDetectLabels(); repushMenuRegion(); }
           }
-        }).catch(function() { detectFailed(prev, seq); })
+        }).catch(function() { detectFailed(prev, seq, writeSeq); })
           .then(release, release);
-      } catch (err) { detectFailed(prev, seq); release(); }
+      } catch (err) { detectFailed(prev, seq, writeSeq); release(); }
     }
 
     function setDetectSec(sec) {
@@ -2372,6 +2395,7 @@
       //   · 菜单打开时的 GET 同样在这 150ms 内返回 → 把刚点的乐观值打回旧值。
       // 在**变更发生的第一时间**自增，两条在途响应就都过期了。
       settingsSeq++;
+      detectWriteSeq++;    // 0.4.6：作废更早的写（它们的失败不再回滚当前乐观值）
       detectSec = next;
       renderDetectLabels();
       repushMenuRegion();      // 「1 秒」比「30 秒」窄，面板宽度变了就要重推 region
@@ -2392,29 +2416,28 @@
 
     /** 打开菜单时用权威值复核一次缓存（页面里的值只是 load_html 注入的初值）。 */
     function syncDetectSec() {
-      var seq = ++settingsSeq;   // 与 POST 共用序号：后发的才能覆盖先发的
+      // ⚠️ 0.4.6：同步 GET **不再自增** settingsSeq，只记发出时的序号当闸门：
+      // 写/输入会涨 settingsSeq（期间 GET 回来即丢弃，保留 0.3.41 的防旧值
+      // 覆盖）；但 GET 自己不能把在途 POST 的 seq 顶掉，否则 POST 失败时
+      // 的回滚和提示全被 `seq !== settingsSeq` 挡掉。
+      var seq = settingsSeq;
+      var issuedDuringWrite = (pendingDetectSec !== null || postInFlight > 0);
       try {
         fetch(SETTINGS_URL).then(function(r) { return r.json(); }).then(function(d) {
-          if (seq !== settingsSeq) return;   // 已经有更晚的请求了，丢弃这个旧答案
+          if (seq !== settingsSeq) return;   // 已经有更晚的写/操作了，丢弃这个旧答案
           if (!d) return;
           if (isFinite(d.min)) detectMin = d.min;
           if (isFinite(d.max)) detectMax = d.max;
           if (!isFinite(d.detectIntervalSec)) return;
+          if (issuedDuringWrite) {
+            // 这次 GET 是在有写请求待发/在途时发出的，磁盘值可能是写之前的
+            // 旧值 —— 不更新回滚基准、不覆盖界面，交给那次写自己的响应收尾。
+            renderDetectLabels();
+            return;
+          }
           var v = clampDetect(d.detectIntervalSec);
-          diskDetectSec = v;          // 服务端读到的就是磁盘上的值 → 回滚基准
-          // ⚠️ 有待发的点击时不要覆盖用户的选择（0.3.45）。这条 GET 是**右键
-          // 打开菜单**时发的，而 setDetectSec 到真正 POST 之间还隔着 150ms
-          // 防抖：点完 chip 立刻右键（或菜单已经开着又点了一下），GET 先回来
-          // 就把乐观值打回旧值 —— 界面上数字跳一下再跳回去，而磁盘此时还没变。
-          // 基准照更新（它是事实），界面留给那次待发的 POST 收尾。
-          //
-          // ⚠️ 还必须算上**已经发出、还没回来**的 POST（0.3.46）。上面那个
-          // `pendingDetectSec !== null` 只覆盖"点了但没发出去"的 150ms 防抖
-          // 窗口；防抖一到点把它清空、请求还在路上，这段窗口里右键 → 这条
-          // GET 读到的是**还没落盘**的旧值 → 界面被打回旧值，而 POST 随后
-          // 成功。结果正是 0.3.45 承诺要消灭的"界面说谎"：界面 30 / 磁盘 31。
-          // 服务端是多线程的，POST 与 GET 的完成顺序本来就不保证，
-          // 所以判据必须是"我这边还有没落地的写"，不能靠时序碰运气。
+          diskDetectSec = v;          // 无写在途：读到的就是磁盘上的权威值
+          // 兜底（与 issuedDuringWrite 同一判据，防写请求在 GET 到达前才发出）
           if (pendingDetectSec !== null || postInFlight > 0) {
             renderDetectLabels();
             return;
@@ -2493,14 +2516,19 @@
     }
 
     var petSizeSeq = 0;
+    // 写操作自己的序号（0.4.6），与 detectWriteSeq 同构：菜单同步 GET 不再
+    // 能作废在途 POST 失败时的回滚。
+    var petSizeWriteSeq = 0;
     var sizePostTimer = null;
     var pendingPetSize = null;
     var petSizeInFlight = 0;
     var diskPetSize = petSize;       // 最后一次服务端确认过的值 = 失败回滚基准
 
-    function petSizeFailed(prev, seq) {
-      if (seq !== petSizeSeq) return;   // 已经有更新的操作了，别抢它的结果
-      petSize = prev;
+    function petSizeFailed(prev, seq, writeSeq) {
+      // 0.4.6：只被"更新的写/输入"作废（petSizeWriteSeq），不被菜单同步 GET
+      // 作废（理由同 detectFailed）。
+      if (writeSeq !== petSizeWriteSeq) return;
+      petSize = diskPetSize;
       applyPetScale(petSize);
       renderPetSizeLabels();
       repushMenuRegion();
@@ -2509,6 +2537,7 @@
 
     function postPetSize(pct, prev) {
       var seq = ++petSizeSeq;
+      var writeSeq = petSizeWriteSeq;     // 这次 POST 属于哪一次用户写（0.4.6）
       petSizeInFlight++;
       var released = false;
       var release = function() {
@@ -2522,7 +2551,7 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ petSize: pct })
         }).then(function(r) { return r.json(); }).then(function(d) {
-          if (!d) { petSizeFailed(prev, seq); return; }
+          if (!d) { petSizeFailed(prev, seq, writeSeq); return; }
           if (isFinite(d.sizeMin)) petSizeMin = d.sizeMin;
           if (isFinite(d.sizeMax)) petSizeMax = d.sizeMax;
           if (isFinite(d.sizeStep)) petSizeStep = d.sizeStep;
@@ -2531,7 +2560,7 @@
             diskPetSize = isFinite(d.petSize) ? clampPetSize(d.petSize) : pct;
           }
           if (seq !== petSizeSeq) return;
-          if (d.saved === false) { petSizeFailed(prev, seq); return; }
+          if (d.saved === false) { petSizeFailed(prev, seq, writeSeq); return; }
           if (isFinite(d.petSize)) {
             var v = clampPetSize(d.petSize);
             if (v !== petSize) {
@@ -2546,15 +2575,16 @@
           setTimeout(function() {
             if (typeof pushSilhouette === 'function') pushSilhouette(true);
           }, 80);
-        }).catch(function() { petSizeFailed(prev, seq); })
+        }).catch(function() { petSizeFailed(prev, seq, writeSeq); })
           .then(release, release);
-      } catch (err) { petSizeFailed(prev, seq); release(); }
+      } catch (err) { petSizeFailed(prev, seq, writeSeq); release(); }
     }
 
     function setPetSize(v) {
       var next = clampPetSize(v);
       if (next === petSize) return;
       petSizeSeq++;                 // 新的操作立刻作废在途响应
+      petSizeWriteSeq++;            // 0.4.6：同时作废更早的写（它们的失败不再回滚）
       petSize = next;
       applyPetScale(petSize);
       renderPetSizeLabels();
@@ -2572,7 +2602,11 @@
 
     /** 打开菜单时用权威值复核一次缓存（与检测周期同构）。 */
     function syncPetSize() {
-      var seq = ++petSizeSeq;
+      // ⚠️ 0.4.6：与 syncDetectSec 同构 —— 读请求不自增 petSizeSeq（否则在途
+      // POST 失败会被 seq 闸门挡掉），只记发出时的序号；发出时已有待发/在途
+      // 写则只渲染标签，不拿可能过期的磁盘值覆盖乐观值和回滚基准。
+      var seq = petSizeSeq;
+      var issuedDuringWrite = (pendingPetSize !== null || petSizeInFlight > 0);
       try {
         fetch(SETTINGS_URL).then(function(r) { return r.json(); }).then(function(d) {
           if (seq !== petSizeSeq) return;
@@ -2581,6 +2615,10 @@
           if (isFinite(d.sizeMax)) petSizeMax = d.sizeMax;
           if (isFinite(d.sizeStep)) petSizeStep = d.sizeStep;
           if (!isFinite(d.petSize)) return;
+          if (issuedDuringWrite) {
+            renderPetSizeLabels();
+            return;
+          }
           var v = clampPetSize(d.petSize);
           diskPetSize = v;
           if (pendingPetSize !== null || petSizeInFlight > 0) {
