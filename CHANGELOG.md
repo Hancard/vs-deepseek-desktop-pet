@@ -1,5 +1,70 @@
 # Change Log
 
+## [0.4.6] — 2026-12-22
+
+### Fixed
+
+- **拖「桌宠大小」时右键菜单在屏幕上飘走（窗口按右下角缩放，菜单锚点没跟着平移）**
+  （`desktop_pet/ui.html` · `resize` 监听）
+
+  `contextMenu` 是 `position: fixed`，`menuAnchorX/Y` 记的是**打开那一刻**的
+  视口坐标。窗口按 `EAST|SOUTH`（右下角）缩放时，屏幕上的同一点在新视口里的
+  坐标会平移 `(Δw, Δh)`，但 `resize` 监听直接 `positionMenu()` 用旧锚点重排。
+
+  无头 Chrome + CDP 实测（真实 `ui.html`，300×480 打开「桌宠大小」面板 →
+  150% → 窗口变 300×585，菜单保持打开）：
+
+  ```
+  修复前  菜单 fromBottom: 4 → 104（屏幕上飘走 100px，滑块从指下滑走）
+  修复后  菜单 fromBottom: 4 → 4   （top 375 → 480，紧随视口平移）
+  ```
+
+  修法：resize 监听记 `lastWinW/lastWinH`，先把 `menuAnchorX/Y += (dw, dh)`
+  再 `positionMenu()`；菜单隐藏时只更新尺寸基线，不动锚点。
+
+- **设置保存失败的回滚被「菜单同步 GET」作废（界面停在乐观值，磁盘没变、也没提示）**
+  （`desktop_pet/ui.html` · `detectFailed` / `petSizeFailed` / `syncDetectSec` /
+  `syncPetSize`）
+
+  `detectFailed` / `petSizeFailed` 用 `seq !== settingsSeq`（/`petSizeSeq`）判断
+  "有没有更新的操作"，但右键开菜单会调 `syncDetectSec` / `syncPetSize`，它们
+  开头 `++settingsSeq` / `++petSizeSeq`。于是 **POST 在途时再右键一次**：
+
+  - POST 失败（`saved:false` 或网络错误）→ 失败回调的 seq 已被 GET 顶掉，
+    直接 `return`：界面停在乐观值、磁盘没变、没有「没保存成功」气泡；
+  - 同源两处：① 失败回滚用发出时的 `prev` 快照，并发两次写（A 成功 31、
+    B 失败 32）会回滚到 30 而不是磁盘上的 31；② 写请求在途时发出的同步 GET
+    若在 POST 成功后才返回，会用旧值第二次覆盖界面和回滚基准（Node 仿真
+    旧码：detect `S2_LATE_GET=30`、petSize `applied` 从 `[150]` 变
+    `[150,100]`、`D1_END=150` 且无气泡、`D3_END=100`）。
+
+  修法：
+  - 两个设置各加**写序号**（`detectWriteSeq` / `petSizeWriteSeq`，用户变更时
+    自增）；失败回滚只被更新的写/输入作废，菜单同步 GET 不再影响它；
+  - 失败回滚目标改成当前 `diskDetectSec` / `diskPetSize`（最后确认落盘值）；
+  - 两个 `sync*` 不再自增写序号（只记发出时的 seq 当闸门），并在发出时记
+    `issuedDuringWrite`：有写待发/在途就只渲染标签，不覆盖界面/回滚基准。
+
+  修复后 Node 仿真（`test_pet_060`）：`S1_END=30`+气泡 1、`S2_LATE_GET=41`、
+  `S3_END=31`、`D1_END=100`+`applyPetScale(100)`+气泡 1、`D2` 只应用过 150、
+  `D3_END=130`。
+
+### Tests
+
+- 新增 `live2d_probe/test_pet_060.py`（22 条）：A 静态 8（锚点平移 / 写序号 /
+  回滚到 disk / sync 不自增+issuedDuringWrite）；B Node 仿真 resize 监听 3
+  （变高 +105、变回、菜单隐藏）；C detect 设置 5（保存失败+菜单同步 GET、
+  成功后迟到旧 GET、并发 A 成功 B 失败、新写作废旧失败、node 跑通）；D
+  petSize 同构 4（含 `applyPetScale` 回滚到 100 / 130）。
+- 判断力：回滚 `desktop_pet/ui.html` → **7 PASS / 15 FAIL**（B1 实测
+  fromBottom=124、C2 不回滚且无气泡、C3 迟到旧 GET 打回 30、D3 回滚到 100）；
+  恢复后 22 PASS / 0 FAIL。
+- 旧测试桩补新全局：`test_pet_043` D3、`test_pet_046` E2 的 Node 桩里加
+  `detectWriteSeq = 0`（新代码引用该写序号；旧断言本身不变）。
+- 无头 Chrome + CDP 几何复测（非单测）：菜单 fromBottom 修复前 4→104，
+  修复后 4→4。
+- 全量回归 **47/47、rc=0**。
+
 ## [0.4.5] — 2026-12-21
 
 ### Fixed
