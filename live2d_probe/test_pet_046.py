@@ -576,7 +576,7 @@ try:
     js = r'''
 var SETTINGS_URL = '/settings';
 var detectSec = 30, detectMin = 1, detectMax = 60;
-var settingsSeq = 0, detectPostTimer = null, pendingDetectSec = null;
+var settingsSeq = 0, detectWriteSeq = 0, detectPostTimer = null, pendingDetectSec = null;
 var postInFlight = 0, diskDetectSec = 30;
 var bubbles = [];
 

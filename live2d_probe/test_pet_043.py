@@ -695,7 +695,7 @@ try:
     js = r"""
 var detectSec = 30, detectMin = 1, detectMax = 60;
 var pendingDetectSec = null, detectPostTimer = null;
-var settingsSeq = 0;
+var settingsSeq = 0, detectWriteSeq = 0;
 var diskDetectSec = 30;
 var CAPTURED = [];
 function clampDetect(v) { return Math.max(detectMin, Math.min(detectMax, v)); }
