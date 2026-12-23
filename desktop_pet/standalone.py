@@ -481,6 +481,14 @@ def save_settings(new):
 settings = load_settings()
 settings_lock = threading.Lock()
 
+#: 窗口高度同步的串行锁（0.4.7）。落盘在 settings_lock 内完成，但 pywebview
+#: 的 resize 不能在持有设置锁时调用，只能放在锁外；服务端又是多线程的 ——
+#: 两次并发 POST 可能线程 A 先落盘 130、线程 B 后落盘 150，但 B 先 resize 完
+#: 150，A 慢一步才 resize 130，把窗口改成 130 而磁盘/内存/响应都是 150
+#: （实测 monkeypatch 慢 apply 复现 final=130）。串行后仍按"锁内读到的当前
+#: 持久化 petSize"来设窗口：无论谁后拿到锁，最终窗口都等于最后落盘的值。
+_pet_resize_lock = threading.Lock()
+
 
 def _persist_locked(key, value):
     """在**已持 settings_lock** 的前提下改一个键并落盘（0.3.43）。
@@ -1962,7 +1970,13 @@ class AiriHandler(BaseHTTPRequestHandler):
                         % (prev_size, cur_size, saved))
                 if saved:
                     # 窗口高度跟着变（保持右下角）。失败只留痕，不影响设置响应。
-                    wok, wdetail = apply_pet_window_size(cur_size)
+                    # ⚠️ 0.4.7：串行化 resize，并以**当前持久化值**为目标 ——
+                    # 并发两次 POST 时，先落盘的线程若晚一步才 resize，不能把
+                    # 后落盘的新尺寸改回去（见 _pet_resize_lock 的注释）。
+                    with _pet_resize_lock:
+                        with settings_lock:
+                            cur_size = settings.get('petSize', PET_SIZE_DEFAULT)
+                        wok, wdetail = apply_pet_window_size(cur_size)
                     log('[airi-settings] pet window resize %d%%: ok=%s (%s)'
                         % (cur_size, wok, wdetail))
                 self._json_response(dict(settings_payload(), saved=saved))
@@ -2256,8 +2270,13 @@ def main(port=None):
     # 的 w/h 算的。放独立 daemon 线程 —— window.resize 在窗口 shown 之前会等
     # 事件（最多 20s），不能把 webview.start 堵在它后面。
     def _normalize_initial_size():
-        _pct = settings.get('petSize', PET_SIZE_DEFAULT)
-        ok_n, detail_n = apply_pet_window_size(_pct, keep_corner=False)
+        # ⚠️ 0.4.7：与 POST 的窗口同步走同一把 `_pet_resize_lock`，进锁后再读
+        # 当前持久化值 —— 窗口刚 shown 时用户若已经开始拖「桌宠大小」，这个
+        # 启动归一化不能拿着旧的 _pct 把新尺寸改回去。
+        with _pet_resize_lock:
+            with settings_lock:
+                _pct = settings.get('petSize', PET_SIZE_DEFAULT)
+            ok_n, detail_n = apply_pet_window_size(_pct, keep_corner=False)
         log('[airi-window] initial size %d%%: ok=%s (%s)'
             % (_pct, ok_n, detail_n))
 
