@@ -1,5 +1,49 @@
 # Change Log
 
+## [0.4.7] — 2026-12-23
+
+### Fixed
+
+- **并发 POST `/settings {petSize}` 时窗口 resize 乱序：磁盘是 150%，窗口却被改回 130%**
+  （`desktop_pet/standalone.py` · `_pet_resize_lock` / petSize POST 分支）
+
+  `_persist_locked` 在 `settings_lock` 内原子落盘，但 pywebview 的
+  `apply_pet_window_size()` 放在**锁外**执行。服务端是多线程的：
+
+  - 线程 A 先收到 130 → 落盘 130 → 进入 resize（被 GUI 线程/慢磁盘拖慢）；
+  - 线程 B 后收到 150 → 落盘 150 → resize 150 完成；
+  - 线程 A 慢一步执行 resize 130 → **窗口变成 130**，而磁盘、内存、两个
+    响应里的 `petSize` 都是 150。
+
+  实测（真 `ThreadingHTTPServer` + monkeypatch `apply_pet_window_size`：
+  130 的 resize sleep 0.35s，150 立即完成）：
+
+  ```
+  修复前  resize 完成顺序=[150, 130]  disk=150 mem=150  final=130
+  修复后  resize 完成顺序=[130, 150]  disk=150 mem=150  final=150
+  三次并发（130 慢 → 150 → 120）：修复前 done=[150, 120, 130] final=130，
+  修复后 final=120（最后落盘值）
+  ```
+
+  修法：新增 `_pet_resize_lock` 串行化窗口 resize；拿到锁后**重新从 settings
+  读当前持久化 petSize** 作为目标（不是本线程落盘时的快照），因此无论并发
+  请求谁后拿到锁，最终窗口都等于最后落盘的值。启动归一化线程
+  `_normalize_initial_size` 也走同一把锁并按当前 settings 取目标（防止窗口
+  刚 shown 时用户已经开始拖大小、启动归一化把新尺寸改回去）。
+
+### Tests
+
+- 新增 `live2d_probe/test_pet_061.py`（10 条）：A 段静态 4（`_pet_resize_lock`
+  存在 / POST 分支锁内重读 settings / `apply_pet_window_size` 在锁内 / 启动
+  归一化同锁同口径）；B 段真服务端并发 4（两请求 200+saved、完成顺序
+  [130,150]、最终窗口/磁盘/内存/响应均为 150、后一请求等前一个释放锁）；
+  C 段三次并发 2（全部 200、最终目标 = 最后落盘的 120）。
+- 判断力：回滚 `desktop_pet/standalone.py` → **3 PASS / 6 FAIL**（B2
+  done=[150,130]、B3 最终 130、C2 done=[150,120,130]）；补 A4 后同理 7 FAIL。
+- 旧断言不变：`test_pet_057`（91）/ `test_pet_058`（17）仍全绿（`cur_size`
+  变量名与 `_normalize_initial_size` 调用文本保留）。
+- 全量回归 **48/48、rc=0**。
+
 ## [0.4.6] — 2026-12-22
 
 ### Fixed
