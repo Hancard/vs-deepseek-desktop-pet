@@ -580,20 +580,31 @@ def settings_payload():
     POST，`_persist_locked` 把磁盘上的新值覆盖掉。用户看到的就是
     "我改的文件它不认，还给我改回去了"（0.3.43 已经给 openCorpusSeq 的
     "内存 vs 磁盘"修过一次，这里是同一个坑的另一半：读的人也没刷新）。
+
+    ⚠️ 读盘 + 合并内存必须在**同一把 settings_lock 里**整段原子完成（0.4.8）。
+    旧写法在锁外读盘、再进锁里覆盖 settings，多线程服务器下会出现这样的交错
+    （实测复现，见 test_pet_062）：
+      ① GET 线程读到旧盘快照（petSize=100）
+      ② POST 线程落盘新值 130（内存也是 130）并释放 settings_lock
+      ③ GET 线程这时才进锁，把旧快照 100 盖回内存
+    结果内存 100 / 磁盘 130；紧接着 POST 分支在 _pet_resize_lock 里重读
+    `settings['petSize']` 当 resize 目标时就会把窗口改成旧尺寸，而磁盘与本次
+    响应都是 130（与 0.4.7 的 resize 乱序同一症状，成因不同：那边是 resize
+    顺序，这边是"读的人把新值盖回旧值"）。锁内多占的只是一次文件读（~0.1ms）。
     """
-    disk = _settings_from_disk()
-    if disk is not None:
-        with settings_lock:
+    with settings_lock:
+        disk = _settings_from_disk()
+        if disk is not None:
             for k, v in disk.items():
                 settings[k] = v
-    return {'detectIntervalSec': settings['detectIntervalSec'],
-            'min': DETECT_MIN_SEC,
-            'max': DETECT_MAX_SEC,
-            'openCorpusSeq': settings.get('openCorpusSeq', 0),
-            'petSize': settings.get('petSize', PET_SIZE_DEFAULT),
-            'sizeMin': PET_SIZE_MIN,
-            'sizeMax': PET_SIZE_MAX,
-            'sizeStep': PET_SIZE_STEP}
+        return {'detectIntervalSec': settings['detectIntervalSec'],
+                'min': DETECT_MIN_SEC,
+                'max': DETECT_MAX_SEC,
+                'openCorpusSeq': settings.get('openCorpusSeq', 0),
+                'petSize': settings.get('petSize', PET_SIZE_DEFAULT),
+                'sizeMin': PET_SIZE_MIN,
+                'sizeMax': PET_SIZE_MAX,
+                'sizeStep': PET_SIZE_STEP}
 
 
 def apply_pet_window_size(pet_size, keep_corner=True):
