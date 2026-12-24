@@ -1,5 +1,50 @@
 # Change Log
 
+## [0.4.8] — 2026-12-24
+
+### Fixed
+
+- **`GET /settings` 的旧盘快照并发覆盖内存新值：磁盘 130% 而窗口被改成 100%**
+  （`desktop_pet/standalone.py` · `settings_payload()`）
+
+  `settings_payload()` 旧写法在**锁外**读盘（`_settings_from_disk()`）、再进
+  `settings_lock` 把整份快照覆盖到内存 `settings`。服务端是多线程的，于是存在：
+
+  1. GET 线程读到旧盘快照（`petSize=100`）；
+  2. POST 线程落盘新值（`petSize=130`，内存也 130）并释放 `settings_lock`；
+  3. GET 线程这时才进锁，把旧快照 100 盖回内存。
+
+  结果 **内存 100 / 磁盘 130**。紧接着 POST 分支在 `_pet_resize_lock` 里重读
+  `settings['petSize']` 当 resize 目标时，就会把窗口改成 **100%**，而磁盘与
+  本次响应都是 130（与 0.4.7 的 resize 乱序同一症状，成因不同：那边是 resize
+  顺序，这边是「读的人把新值盖回旧值」）。`detectIntervalSec` 同构
+  （实测内存 30 / 磁盘 5）。
+
+  实测（真 `ThreadingHTTPServer`，事件阻塞让 GET 拿旧快照后暂停 → POST 落盘
+  → 放行 GET，见 `live2d_probe/test_pet_062.py`）：
+
+  | | 内存 | 磁盘 | POST 响应 | resize 目标 |
+  |---|---|---|---|---|
+  | 修复前 | **100** | 130 | 130 | **100**（`applied=[100]`） |
+  | 修复后 | 130 | 130 | 130 | 130 |
+
+  修法：`settings_payload()` 把读盘与合并放进**同一把 `settings_lock`** 整段
+  原子完成（锁内多占一次文件读，~0.1ms）；旧代码「锁外读、锁内写」的窗口
+  不复存在。
+
+### Tests
+
+- 新增 `live2d_probe/test_pet_062.py`（9 条）：A 段 AST 静态 4（`settings_payload`
+  的 `_settings_from_disk()` 与 return 都在 `with settings_lock:` 内、函数体
+  顶层无锁外读盘）；B 段真服务端并发 `petSize` 3 条（GET/POST 均 200、内存 ==
+  磁盘 == 130、GET 读数合法）；C 段 `detectIntervalSec` 同构 1 条；D 段假锁门
+  让 POST 的 resize 段等 GET 合并落地后再走 1 条（断言 `apply_pet_window_size`
+  收到 130 而非旧值 100，且响应/磁盘 130）。
+- 判断力：回滚 `desktop_pet/standalone.py` → **4 PASS / 5 FAIL**
+  （A2/A3 静态红；B2 `mem=100 disk=130`；C1 `mem=30 disk=5`；D1
+  `applied=[100] disk=130 post.petSize=130`）；恢复后 **9 PASS / 0 FAIL**。
+- 全量回归 **49/49、rc=0**。
+
 ## [0.4.7] — 2026-12-23
 
 ### Fixed
