@@ -1,5 +1,51 @@
 # Change Log
 
+## [0.4.9] — 2026-12-25
+
+### Fixed
+
+- **端口解析两端口径分歧：Python 的 `\d` 认 Unicode 数字、JS 的 `\d` 只认 ASCII**
+  （`desktop_pet/standalone.py` · `_PORT_RE`）
+
+  `_PORT_RE = re.compile(r'^[+-]?\d+$')` 用的是 `\d` —— Python 的 str 正则是
+  **Unicode 感知**的（匹配 Nd 类全部十进制数字），而 `src/extension.ts` 的
+  `/^[+-]?\d+$/` 里 `\d` 恒为 ASCII。同一个环境变量两端算出不同端口：
+
+  | `AIRI_STANDALONE_PORT` | 扩展 `STANDALONE_PORT` | 桌宠 `resolve_port()`（修复前） |
+  |---|---|---|
+  | `٢٠٠٠٠`（阿拉伯-印度数字 20000） | 19876 | **20000**（且不告警） |
+  | `２００００`（全角 20000） | 19876 | **20000** |
+  | `١٢٣٤٥` / `１２３` / `６５５３５` / `१२३` | 19876 | **12345 / 123 / 65535 / 123** |
+
+  结果：扩展往 A 端口推、桌宠在 B 端口听 —— 状态栏永远「未运行」、气泡一条
+  都没有，两边日志全正常（与 0.3.48 `_PORT_RE` 注释里描述的故障一模一样）。
+  「数字类必须写 `[0-9]` 而不是 `\d`」正是 0.3.50 修 `_NUM_RE` 时立下的教训
+  （「`"٥"` 阿拉伯数字 5 两边一个认一个不认」），当时 `_PORT_RE` 漏掉了。
+
+  修法：`_PORT_RE` 改用 `[0-9]`（与 `_NUM_RE` / `_SEQ_RE` 同一口径）；Unicode
+  数字现在两端都回落 19876，且 Python 侧照常留一条
+  `AIRI_STANDALONE_PORT=... not a decimal integer` 告警。
+
+  实测（真跑 `src/extension.ts` 抠出的 `STANDALONE_PORT` 表达式 + Python
+  `resolve_port()` 逐值对撞，见 `live2d_probe/test_pet_063.py`）：
+
+  ```
+  修复前 ٢٠٠٠٠  ext=19876 pet=20000 ** 分歧 **    全角 ２００００ ext=19876 pet=20000 ** 分歧 **
+  修复后 ٢٠٠٠٠  ext=19876 pet=19876 OK            全角 ２００００ ext=19876 pet=19876 OK
+  ```
+
+### Tests
+
+- 新增 `live2d_probe/test_pet_063.py`（10 条）：A 段静态 4（`_PORT_RE` 用
+  `[0-9]` 不含 `\d`、`_NUM_RE`/`_SEQ_RE` 同口径、`extension.ts` 仍是 ASCII
+  正则）；B 段逐值对撞 6（20 个取值，含 6 个 Unicode 数字样本与 8 个控制组）：
+  两端端口全一致、控制组合法值照常认、Unicode 数字两端回落 19876、
+  Unicode 回落时 Python 有告警、合法值无告警。
+- 判断力：回滚 `desktop_pet/standalone.py` → **6 PASS / 4 FAIL**
+  （A1 静态红；B1/B3 六个 Unicode 值 `ext=19876 pet=20000/12345/123/65535`；
+  B4 无告警；B2/B5 控制组在旧码上也通过）；恢复后 **10 PASS / 0 FAIL**。
+- 全量回归 **50/50、rc=0**。
+
 ## [0.4.8] — 2026-12-24
 
 ### Fixed
