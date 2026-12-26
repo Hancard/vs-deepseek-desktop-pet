@@ -1,5 +1,51 @@
 # Change Log
 
+## [0.5.0] — 2026-12-26
+
+### Fixed
+
+- **watcher 单文件模式：文件已经改干净了，桌宠起来还是报「还有 1 个错误」**
+  （`desktop_pet/watcher.py` · `watch_single_file()`）
+
+  `--file` 模式的「未送达载荷」挂在 `pending` 上（0.3.47 加的重试机制），但
+  **首次检查就干净**的那条分支只写了 `last_signature = '[]'`，没有清 `pending`：
+
+  1. 桌宠没起来时，被监听文件报错 A → `pending = (sigA, 诊断 A)`，投递失败留着；
+  2. 用户把文件改干净 → 这轮命中 `is_first_check and error_count == 0`
+     （0.3.42 的「干净启动不打扰」），**旧的 A 仍挂在 pending 上**；
+  3. 桌宠启动 → 投递 A：对着已干净的文件说「还有 1 个错误」，并把
+     `last_signature` 写成 A 的签名 —— 「干净」这一版因 mtime 已提交、
+     循环不再重查，**再也不会播**（除非文件再次改动）。
+
+  与 0.3.48 修过的「文件回到已送达版本、pending 过期」是同一个不变量：
+  **pending 必须始终对应当前文件内容**。修法：干净首检分支同时 `pending = None`，
+  保持「干净启动不打扰」（不补发一条 all_clear，与目录模式一致）。
+
+  实测（真 `watch_single_file` 线程 + 真 HTTP 捕获端；捕获端先回 500 模拟桌宠
+  未启动，后切 200，见 `live2d_probe/test_pet_064.py` 的 B1）：
+
+  ```
+  修复前  文件报错(A) 未送达 → 改成干净 → 桌宠起来 → 收到:
+          diagnostics count=1  line=1  "SyntaxError: invalid syntax"
+          （之后再无消息：all_clear 永远不来）
+  修复后  同一时序 → 收到 0 条（干净启动不打扰）
+  ```
+
+### Tests
+
+- 新增 `live2d_probe/test_pet_064.py`（12 条）：A 段静态 2（`watcher.py` 可解析、
+  干净首检分支同时清 `pending`）；B 段 5 个时序场景（真 `watch_single_file` +
+  真 `ThreadingHTTPServer`）：B1 缺陷复现（旧码投过期诊断）、B2 控制组（错误
+  仍在 → 桌宠起来后补送 1 条）、B3 控制组（干净启动 0 条 → 之后写错照常报）、
+  B4 控制组（0.3.48：送达 A → 改 B 失败 → 撤回 A → 不重播 B）、B5 控制组
+  （未送达期间 A → B → 只补送当前 B/第 3 行）。
+- 判断力：回滚 `desktop_pet/watcher.py` → **10 PASS / 2 FAIL**（A2 静态红；
+  B1 实测收到 `{'type':'diagnostics','count':1,'line':1}`；其余控制组旧码上也
+  通过）；恢复后 **12 PASS / 0 FAIL**。
+- 全量回归 **51/51、rc=0**。
+- `README.md` 顺手校正一处过时文案：气泡「最多 3 条」→「最多 2 条」
+  （`ui.html` 的 `MAX_BUBBLES = 2`，0.3.x 第九轮从 3 改到 2 时漏改）。
+
 ## [0.4.9] — 2026-12-25
 
 ### Fixed
