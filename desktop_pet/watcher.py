@@ -412,6 +412,16 @@ def watch_single_file(filepath: str, port: int):
                 if signature != last_signature:
                     if is_first_check and error_count == 0:
                         last_signature = signature   # 干净启动：不推，但要记住
+                        # ⚠️ 0.5.0：这一支也必须把 pending 清掉。否则会出现
+                        # 这样一条真实路径（实测）：桌宠还没起来 → 文件报错
+                        # A（已挂 pending）→ 用户把文件改干净 → 这里只写
+                        # last_signature='[]'，A 仍挂在 pending 上 → 桌宠一起来
+                        # 就被投递出去：对着已经干净的文件说"还有 1 个错误"，
+                        # 而且 last_signature 被写成 A 的签名，这轮"干净"永远
+                        # 不会再播（mtime 已提交，循环不会再检查）。
+                        # 与 0.3.48 那条（回到已送达的版本）是同一个不变量：
+                        # pending 必须始终对应当前文件内容。
+                        pending = None
                     else:
                         payload = {
                             'type': 'diagnostics',
