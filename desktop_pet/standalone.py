@@ -420,9 +420,19 @@ def _as_seq(value):
 
 def load_settings():
     """读设置文件；缺失/损坏/字段类型不对一律回落默认值 ——
-    一个坏掉的设置文件不该有能力让桌宠起不来。"""
+    一个坏掉的设置文件不该有能力让桌宠起不来。
+
+    ⚠️ 用 `utf-8-sig` 读（0.5.1）：README 教用户手改这个文件时给的命令是
+    PowerShell 的 `Set-Content -Encoding utf8`，而 Windows PowerShell 5.1
+    的 `utf8` 是**带 BOM** 的（实测 5.1.26100 写出的前三个字节是 EF BB BF）。
+    以前这里用 `utf-8` 读，`json.load` 直接抛 "Unexpected UTF-8 BOM" →
+    整份设置被静默当成默认值（用户写的 5 秒实际按 30 秒跑）；更糟的是
+    `_raw_settings_from_disk` 也读不出来 → `_persist_locked` 认为"文件存在
+    但不可读"而拒绝覆盖 → 右键菜单此后**任何一项都保存不了**（一直弹
+    "没保存成功"）。`utf-8-sig` 对无 BOM 的文件与 `utf-8` 完全等价。
+    """
     try:
-        with open(SETTINGS_PATH, encoding='utf-8') as fh:
+        with open(SETTINGS_PATH, encoding='utf-8-sig') as fh:
             data = json.load(fh)
         if isinstance(data, dict):
             return {'detectIntervalSec': clamp_detect_sec(data.get('detectIntervalSec')),
@@ -445,7 +455,9 @@ def _raw_settings_from_disk():
     但内容不止两个键"。
     """
     try:
-        with open(SETTINGS_PATH, encoding='utf-8') as fh:
+        # utf-8-sig：与 load_settings 同口径，容忍 PowerShell 写出的 UTF-8 BOM
+        # （理由见 load_settings 的 docstring，0.5.1）
+        with open(SETTINGS_PATH, encoding='utf-8-sig') as fh:
             data = json.load(fh)
     except Exception:
         return None

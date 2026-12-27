@@ -332,11 +332,18 @@ const CORPUS_SEQ_UNREADABLE = Symbol('corpusSeqUnreadable');
 /** 读设置文件里的「编辑语料」请求序号。
  *
  *  @returns 原始值（交给 `coerceCorpusSeq` 归一化）；文件不存在 / 读到半截
- *  JSON / 顶层不是对象时返回 `CORPUS_SEQ_UNREADABLE`（≠ 键被抹掉）。 */
+ *  JSON / 顶层不是对象时返回 `CORPUS_SEQ_UNREADABLE`（≠ 键被抹掉）。
+ *
+ *  ⚠️ 必须剥掉开头的 UTF-8 BOM（0.5.1）：README 教用户用 PowerShell 的
+ *  `Set-Content -Encoding utf8` 改这个文件，而 Windows PowerShell 5.1 的
+ *  `utf8` 会写 BOM（实测 EF BB BF）；Node 的 readFileSync('utf8') 不剥它，
+ *  `JSON.parse('\uFEFF{...}')` 直接抛 SyntaxError → 这里返回哨兵 → 右键
+ *  「编辑语料」的请求永远读不到、既不开文件也不回执（桌宠白等 2.5s 走
+ *  code 回落）。同文件的 readDetectIntervalMs 有同样的问题。 */
 function readCorpusOpenSeq(): unknown {
 	let data: unknown;
 	try {
-		data = JSON.parse(fs.readFileSync(PET_SETTINGS_PATH, 'utf8'));
+		data = JSON.parse(fs.readFileSync(PET_SETTINGS_PATH, 'utf8').replace(/^\uFEFF/, ''));
 	} catch {
 		return CORPUS_SEQ_UNREADABLE;
 	}
@@ -479,8 +486,13 @@ function parseDetectSec(raw: unknown): number | undefined {
  */
 function readDetectIntervalMs(): number | undefined {
 	try {
-		const data = JSON.parse(fs.readFileSync(PET_SETTINGS_PATH, 'utf8')) as
-			{ detectIntervalSec?: unknown };
+		// ⚠️ 剥 BOM（0.5.1）：README 教的 PowerShell 5.1 `Set-Content -Encoding utf8`
+		// 会写出 EF BB BF，而 JSON.parse 不认 BOM —— 以前这里抛 SyntaxError 被
+		// except 吞成 undefined → 扩展一直按默认 30s 跑（或沿用旧周期），与
+		// 桌宠侧（utf-8-sig 读得到 5）对不上。理由详见 readCorpusOpenSeq。
+		const data = JSON.parse(
+			fs.readFileSync(PET_SETTINGS_PATH, 'utf8').replace(/^\uFEFF/, '')
+		) as { detectIntervalSec?: unknown };
 		const raw = (data as { detectIntervalSec?: unknown })?.detectIntervalSec;
 		const sec = parseDetectSec(raw);
 		if (sec === undefined) { return DETECT_DEFAULT_SEC * 1000; }
