@@ -3,7 +3,7 @@
 > deepseek鲸鱼娘在其它项目的支持下将作为一个傲娇的二次元桌宠，陪伴你在 VS Code 中写代码。
 > 她会监控你的 C/C++/Python 编译错误，用毒舌又暖心的方式吐槽你的 bug。
 
-当前版本：**v0.5.0**
+当前版本：**v0.5.1**
 
 > 版本号规则：**patch 只到 9，满 9 进 minor**（`0.4.9` 之后是 `0.5.0`），
 > 不会再出现 `0.3.54` 那种两位数 patch。
@@ -430,6 +430,9 @@ bug 变化优先，其次是工作区诊断）。它的作用是"别每敲一个
 > '{"detectIntervalSec": 5}' | Set-Content -Encoding utf8 "$env:USERPROFILE\.dsh\pets\airi-pet-settings.json"
 > ```
 >
+> 注：PowerShell 5.1 的 `-Encoding utf8` 写出的是带 UTF-8 BOM 的文件；0.5.1 起
+> 桌宠与扩展都能正确读取（保持 BOM 不用管，下次从菜单保存会自动规整掉）。
+>
 > 排障：扩展的"输出 → 扩展宿主"里会有
 > `detect interval 30s -> 5s (settings file)`；桌宠的
 > `desktop_pet/.airi-pet.log` 启动时也会打印当前生效值。
@@ -782,5 +785,6 @@ vsce package
 | 0.4.8 | 2026-12-24 | `GET /settings` 在锁外读盘、锁内合并：并发 `POST /settings` 落盘后旧盘快照把内存新值盖回去（实测内存 100 / 磁盘 130，POST 分支的 resize 目标读到 100 而响应是 130）→ `settings_payload()` 读盘+合并整段放进同一把 `settings_lock` |
 | 0.4.9 | 2026-12-25 | 端口解析两端口径分歧：Python `_PORT_RE` 用 `\d`（Unicode 感知），JS `/^[+-]?\d+$/` 是 ASCII → `AIRI_STANDALONE_PORT=２００００`（全角）时 Python 监听 20000、扩展仍推 19876（全静默）→ 改 `[0-9]` |
 | 0.5.0 | 2026-12-26 | watcher `--file` 模式：先报错（桌宠未起，pending 暂存）→ 文件改干净 → 桌宠启动后仍投递过期诊断「还有 1 个错误」且再不报干净 → 干净首检分支同时清 pending；README 气泡上限文案 3→2 |
+| 0.5.1 | 2026-12-27 | 设置文件带 UTF-8 BOM（PowerShell 5.1 `Set-Content -Encoding utf8` 会写 BOM）时两端都读坏：桌宠回落默认并拒绝覆盖（右键菜单全 `saved:false`）、扩展读不到周期与 `openCorpusSeq` → Python 改 `utf-8-sig`、扩展先剥 `\uFEFF` 再 `JSON.parse` |
 
 详见 [CHANGELOG.md](CHANGELOG.md)。

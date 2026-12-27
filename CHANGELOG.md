@@ -1,5 +1,46 @@
 # Change Log
 
+## [0.5.1] — 2026-12-27
+
+### Fixed
+
+- **设置文件带 UTF-8 BOM 时两端都当"不可读"：手改不生效、右键菜单任何一项都保存不了**
+  （`desktop_pet/standalone.py` · `load_settings()` / `_raw_settings_from_disk()`；
+  `src/extension.ts` · `readCorpusOpenSeq()` / `readDetectIntervalMs()`）
+
+  README 教用户从命令行改设置的文件命令是 PowerShell 的
+  `Set-Content -Encoding utf8`，而 **Windows PowerShell 5.1 的 `utf8` 是带 BOM 的**
+  （实测 5.1.26100 写出的前 3 字节是 `EF BB BF`）。两端原来的读法都不认 BOM：
+
+  | 读取点 | 遇到 BOM 的结果 |
+  |---|---|
+  | Python `open(..., encoding='utf-8')` + `json.load` | 抛 `Unexpected UTF-8 BOM` → `load_settings()` 静默回落默认（写的 5 秒按 30 秒跑） |
+  | 同上 → `_raw_settings_from_disk()` 返回 `None` | `_persist_locked()` 判"文件存在但不可读"**拒绝覆盖** → 右键菜单的检测周期 / 桌宠大小 / 编辑语料全部 `saved:false`，一直弹「没保存成功」 |
+  | 扩展 `JSON.parse(fs.readFileSync(..., 'utf8'))` | SyntaxError → `readDetectIntervalMs()` 返回 `undefined`（沿用旧周期 / 改周期不生效）；`readCorpusOpenSeq()` 返回哨兵 → 「编辑语料」请求永远读不到、不打开也不回执 |
+
+  实测（`live2d_probe/test_pet_065.py`）：BOM 设置文件 `{"detectIntervalSec": 5}`
+  → 修复前 Python `load_settings()` 得 30、`GET /settings` 回 30、`POST 10` 回
+  `saved:false` 且磁盘原样；修复后读得 5、POST `saved:true` 并写回无 BOM 的新文件。
+  扩展真 activate（从 `src/` 现编译）→ 修复前 Ready 日志 `detect interval: 30s`、
+  BOM 里 `openCorpusSeq=1` 打开 0 次；修复后 `5s`、打开 1 次。
+
+  修法：Python 两处 `open` 改 `encoding='utf-8-sig'`（对无 BOM 文件与 `utf-8` 等价）；
+  扩展两处读设置后先 `.replace(/^\uFEFF/, '')` 再 `JSON.parse`。0.3.46 / 0.3.47
+  的"坏 JSON 拒绝覆盖、不推进缓存"口径不变；UTF-16 设置文件仍被两端一致判为
+  不可读，不在此次范围。
+
+### Tests
+
+- 新增 `live2d_probe/test_pet_065.py`（21 条）：A 段静态 7（两端读取都认 BOM、
+  无漏掉 BOM 处理的写法）；B 段 8（BOM 文件读得出值 / 真服务端 GET 看到 5 秒与
+  130% / POST detect 与 petSize 均落盘成功且规整 BOM、保留其它键；对照：真坏
+  JSON 仍 `saved:false` 且一个字节不动、无 BOM 文件照旧）；C 段 6（从 src 现编译
+  + vscode 桩 + 真 activate：初始周期读到 5s、改 10s 换挡、BOM 的 seq=1 打开
+  语料 1 次、对照无 BOM 的 seq=2 再打开 1 次）。
+- 判断力：回滚 `standalone.py` + `extension.ts` → **7 PASS / 14 FAIL**；恢复后
+  **21 PASS / 0 FAIL**。
+- 全量回归 **52/52、rc=0**。
+
 ## [0.5.0] — 2026-12-26
 
 ### Fixed
