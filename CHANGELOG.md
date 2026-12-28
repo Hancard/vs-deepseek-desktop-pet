@@ -1,5 +1,48 @@
 # Change Log
 
+## [0.5.2] — 2026-12-28
+
+### Fixed
+
+- **`pythonMessage` 帧被前端静默丢弃：HTTP 200 pushed、SSE 有帧、页面零气泡零日志**
+  （`desktop_pet/ui.html` · SSE `onmessage` 的 `case 'pythonMessage'`）
+
+  `push_message()` 产出的帧统一是 `{type, payload: {text, emotion}}`，而前端这个
+  分支只读 `pl.message` —— 全仓没有任何地方产出 `payload.message`。而
+  `_PUSH_TYPES` 白名单里恰恰有 `pythonMessage`（服务器不会把它改写成
+  chatMessage，帧原样进队列）。实测（真 `ThreadingHTTPServer` + 无头 Chrome 真页面）：
+
+  ```
+  POST /push {"type":"pythonMessage","payload":{"text":"from-python-message"}}
+    → 200 {"status":"pushed"}
+    → SSE 帧: {"type":"pythonMessage","payload":{"text":"from-python-message","emotion":"idle"}}
+    → 修复前页面气泡 0 条、表情不变、日志零行；修复后气泡出现
+  ```
+
+  修法：`var ptxt = pl.text || pl.message; if (ptxt) { showBubble(ptxt, false);
+  setEmotion(emotion || 'idle'); }`（`pl.message` 留给旧形态兼容）。
+
+- **`/event` 不认识的 kind 被静默吞掉（含前端自己发的 `sseBadMessage`）**
+  （`desktop_pet/standalone.py` · `do_POST` `/event` 分支）
+
+  ui.html 在 SSE 解析失败时 `reportJS('sseBadMessage', ...)` → `POST /event`，
+  而 `/event` 的 elif 链只列了 5 个 kind、**没有 else**。实测 `POST /event
+  {"type":"sseBadMessage",...}` → 200 `{"status":"ok"}`、日志零行 —— 前端"黑匣子"
+  这条线对 SSE 坏帧等于断的；任何拼错/新增的事件名同样静默消失。
+  修法：补 else 留痕 `[airi-standalone] /event ignored unknown kind: ...`
+  （`repr(kind)[:80]`，非字符串也算）。
+
+### Tests
+
+- 新增 `live2d_probe/test_pet_066.py`（15 条）：A 段静态 5（pythonMessage 分支
+  读 `pl.text` 且保留 `pl.message`、`/event` 有 unknown else）；B 段 5（真服务端：
+  未知 `sseBadMessage` / `123` 留痕；三条对照 `desktopReady` / 缺 type / 迟到
+  `corpusOpened` 不回归）；C 段 5（Node 抠出并真跑 ui.html 的 `es.onmessage`：
+  `payload.text` 出气泡+情绪、旧形态 `payload.message` 照旧、`chatMessage` 照旧）。
+- 判断力：回滚 `ui.html` + `standalone.py` → **10 PASS / 5 FAIL**；恢复后
+  **15 PASS / 0 FAIL**。
+- 全量回归 **53/53、rc=0**。
+
 ## [0.5.1] — 2026-12-27
 
 ### Fixed
