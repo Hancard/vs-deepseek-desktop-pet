@@ -1465,7 +1465,16 @@
             case 'chatMessage': showBubble(pl.text || '', false); setEmotion(emotion || 'idle'); break;
             case 'errorAlert': showBubble(pl.text || '', true); setEmotion(emotion || 'angry'); break;
             case 'backendExit': setOnline(false); showBubble('deepseek 已离线…', true); break;
-            case 'pythonMessage': if (pl.message) { showBubble(pl.message, false); setEmotion(emotion || 'idle'); } break;
+            case 'pythonMessage': {
+              // ⚠️ 文字在 pl.text（0.5.2）：push_message 产出的帧统一是
+              // {type, payload: {text, emotion}}，这里以前只读 pl.message ——
+              // 而全仓没有任何地方产出 payload.message，于是白名单里的
+              // pythonMessage 帧被静默丢掉：HTTP 200 pushed、SSE 上真有帧，
+              // 气泡不出现、表情不变、日志零行（实测）。pl.message 留给旧形态兼容。
+              var ptxt = pl.text || pl.message;
+              if (ptxt) { showBubble(ptxt, false); setEmotion(emotion || 'idle'); }
+              break;
+            }
           }
         } catch (e) {
           try { reportJS('sseBadMessage', String(e && e.message || e)); } catch (e2) {}
