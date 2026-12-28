@@ -1917,6 +1917,13 @@ class AiriHandler(BaseHTTPRequestHandler):
                         # 迟到的回执（超时后回落已经接管）—— 只留痕，不重复说话
                         log('[airi-corpus] late ack for seq=%s (ok=%s)'
                             % (seq, p.get('ok')))
+                else:
+                    # ⚠️ 不认识的 kind 必须留痕（0.5.2）。ui.html 在 SSE 解析失败时
+                    # 发的 `reportJS('sseBadMessage', ...)` 走的就是这里 —— 以前
+                    # 这条 elif 链没有 else，它和任何拼错/新增的事件名都被静默
+                    # 吞掉：HTTP 200 ok、日志零行，前端黑匣子等于断的。
+                    log('[airi-standalone] /event ignored unknown kind: %s'
+                        % repr(kind)[:80])
             except Exception as exc:
                 log(f'[airi-standalone] /event parse failed: {exc!r}')
             self._json_response({'status': 'ok'})
