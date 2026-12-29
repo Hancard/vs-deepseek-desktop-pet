@@ -1,5 +1,102 @@
 # Change Log
 
+## [0.5.3] — 2026-12-29
+
+### Fixed
+
+- **点击台词里的占位符不被白名单拦截：气泡原样念出 `{file}`**
+  （`python_backend/corpus.py` · `_clean_click_pool`）
+
+  README 与语料文件头都承诺「写了用不到的占位符那一条会被忽略（免得气泡里
+  冒出 `{xxx}`）」，`_clean_scene_lines` 也确实按 `ALLOWED_PLACEHOLDERS` 逐条
+  校验。但点击台词池只校验了情绪词——而点击这条链**从不做占位符替换**
+  （`_pick_click_line` 原样返回 → `showBubble` 直接显示），所以它没有任何
+  "可用占位符"，任何 `{word}` 都该整条丢弃。实测（用户语料 `click_lines.head`
+  写三条，前两条带 `{file}` / `{ line }`）：旧码三条全收下、`dropped=0`，
+  `get_click_lines('head')` 返回 `[('{file} 又错了','angry'), …]`，点一下角色
+  气泡里就是字面量 `{file} 又错了`。修法：`_clean_click_pool` 对归一化后的
+  文本做 `_PLACEHOLDER_RE.search`，命中就丢弃并计入 `dropped`（带空格的普通
+  花括号文本如 `if (x) { return }` 不受影响，与场景同口径）。
+
+- **设置保存的两条异常路径直接崩掉 /settings 处理器**
+  （`desktop_pet/standalone.py` · `_persist_locked` / `save_settings`）
+
+  ① **两次读盘之间的状态切换**：`_persist_locked` 先读 `raw`（整份原文）再读
+  `disk`（严格解析）。用户在编辑器里保存设置文件时若第一次读正撞上"截断→
+  写回"的中间态（或占位/占用短暂失败），`raw=None` 而第二次读已经成功 →
+  `disk` 非 None → 旧代码直接 `raw.items()` 抛 `AttributeError: 'NoneType'
+  object has no attribute 'items'`，异常穿出 `_persist_locked`（`do_POST` 没有
+  try 兜底）→ 连接被关、客户端拿不到响应、这次保存丢失。实测（stub 第一次
+  读返回 None）：`_persist_locked('detectIntervalSec', 12)` 抛 AttributeError，
+  内存/磁盘都停在 30。修法：`raw` 不是 dict 时重读一次原文；仍拿不到就按
+  "没有额外键"继续写，至少让保存正常完成（未知键丢失只在双读都失败时发生）。
+
+  ② **`save_settings` 只兜 `OSError`，兜不住 `UnicodeEncodeError`**：未知键的
+  值若含孤立代理的 JSON 转义（`"note": "\ud800"`——`json.loads` 合法接受、
+  `json.dump(ensure_ascii=False)` 原样保留），`open(tmp,'w',encoding='utf-8')`
+  写出时抛 `UnicodeEncodeError`；它是 `ValueError` 不是 `OSError`。旧代码的
+  后果三连：异常穿出处理器没有响应、`settings[key]` 在 `save_settings` 之前
+  已被改成新值（实测内存 12 / 磁盘 30）、`settings.json.tmp` 留在原地。修法：
+  `except (OSError, ValueError)` 与 OSError 同路（删 tmp、返回 False），由
+  `_persist_locked` 回滚内存、前端走既有的「没保存成功」提示。实测修复后
+  真服务端 `POST /settings {"detectIntervalSec":12}` → 200 `saved:false`、
+  回显 30、内存 30、磁盘文件逐字节不动、tmp 不残留。
+
+- **扩展启动时设置文件"存在却读不出来" → 修好后旧序号被当成新请求，VS Code 自己弹出语料**
+  （`src/extension.ts` · `activate` / `openCorpusIfRequested`）
+
+  `activate()` 用 `coerceCorpusSeq(readCorpusOpenSeq())` 建立"已观察序号"基线，
+  但 `readCorpusOpenSeq` 对"文件不存在"和"文件存在但截断/被占用/顶层不是对象"
+  都返回同一个哨兵，再被 `coerceCorpusSeq` 压成 `undefined`。于是启动那一刻
+  第一次读失败 → 基线变成 `undefined` → 用户把设置文件改好（内容里还是上一次
+  会话留下的 `openCorpusSeq: 5`）→ 5 ≠ undefined 被当成**新请求** →
+  `openTextDocument` 打开语料文件并回执（用户根本没点「编辑语料」）。这是
+  0.3.49 修过的"半截 JSON 之后原样存回不许打开"的同一条不变量，只是漏了
+  启动这一刻。实测（真 activate + vscode 桩）：init 截断 JSON → 写成同序号 5
+  → 旧码打开 1 次，修复后 0 次；init 空文件同样 1 → 0。
+
+  修法：启动时若"读出来的是哨兵**且** `fs.existsSync(PET_SETTINGS_PATH)`"，
+  置 `corpusSeqUnseeded`；`openCorpusIfRequested` 第一次读到有效内容时把它的
+  序号记成基线、**不打开**（若此时键已经没了则照 0.3.47 清空基线，下一次请求
+  照常打开）。文件**不存在**（全新安装）不置位，首个序号 1 照常打开。
+
+- **`start.bat` 的 `AIRI_PYTHON_PATH` 跳过 `where` 校验：指错路径时不回退也不报错**
+  （`start.bat`）
+
+  脚本头注释写着「Every candidate is checked with `where` before use: without
+  it a missing interpreter just prints `'python' is not recognized` inside the
+  spawned window and the user never learns which step actually failed.」，
+  但环境变量这一支是 `if not "%PYTHON%"=="" goto :have`——没跑 `where`。用户
+  把 `AIRI_PYTHON_PATH` 指到不存在的路径时，既不回落到 PATH 上的 python /
+  python3 / py，也不打印 `[ERROR] No Python interpreter found`，照常启动子窗口
+  然后一闪而过（与 `launch.bat` 那条 `where "%PYTHON%"` 也不一致）。修法：
+  环境变量候选同样先 `where "%PYTHON%"`，失败时打一行 `[WARN]` 后落到
+  `:try_path` 继续走原有的候选链；全部找不到时的报错/退出保持不变。
+
+### Tests
+
+- 新增 `live2d_probe/test_pet_067.py`（30 条）：
+  A 段 7（`_clean_click_pool` 静态带 `_PLACEHOLDER_RE`；真 corpus：占位符点击台词
+  被丢、`dropped=2`、全丢回落内置、带空格花括号不误杀、场景台词占位符不回归）；
+  B 段 8（stub 第一次读盘 None → 保存成功且未知键保留；真服务端 + 含 `"\ud800"`
+  未知键的设置文件 → POST 得到 200 `saved:false`、内存回滚 30、磁盘逐字节不动、
+  tmp 已删；正常文件对照 `saved:true` + 落盘 12 + 未知键保留）；
+  C 段 10（静态 2 + 从 src 现编译后真 activate 的 7 个时序场景：截断/空文件启动
+  → 修好同序号 0 次；对照：键被抹掉后 1 照常打开、有效 5→5→6、空对象首个 1、
+  启动时文件不存在首个 1、截断→基线 5→6 打开）；
+  D 段 5（start.bat 纯 ASCII、环境变量候选带 `where` 校验、失败走 `:try_path`
+  回落、候选链与报错退出不变）。
+- 判断力：回滚 `corpus.py` + `standalone.py` + `extension.ts` + `start.bat` →
+  **13 PASS / 17 FAIL**（缺陷项全红、对照组全过）；恢复后 **30 PASS / 0 FAIL**。
+- 旧测试的口径/锚点更新：
+  `test_pet_043.py` C1 原写死找单行 `const initialCorpusSeq = coerceCorpusSeq(readCorpusOpenSeq());`，
+  0.5.3 起初始化拆成两行记录原始返回值 → 改为以 `lastSeenCorpusSeq = initialCorpusSeq` 为锚
+  取前后一段，仍断言"初始化走 coerceCorpusSeq、无裸 `Number(readCorpusOpenSeq())`"
+  （旧版 `Number(...) || 0` 仍会红）；`test_pet_044.py` C2-6 原断言"点击池同样归一"
+  （`{ count }` → `{count}` 后仍保留），与 0.5.3 立的"点击池无可用占位符 → 整条丢弃"
+  口径相反 → 改为同一夹具下断言带占位符的条目被丢、正常条目照留。
+- 全量回归 **54/54、rc=0**。
+
 ## [0.5.2] — 2026-12-28
 
 ### Fixed

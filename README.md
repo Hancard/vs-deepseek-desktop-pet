@@ -3,7 +3,7 @@
 > deepseek鲸鱼娘在其它项目的支持下将作为一个傲娇的二次元桌宠，陪伴你在 VS Code 中写代码。
 > 她会监控你的 C/C++/Python 编译错误，用毒舌又暖心的方式吐槽你的 bug。
 
-当前版本：**v0.5.2**
+当前版本：**v0.5.3**
 
 > 版本号规则：**patch 只到 9，满 9 进 minor**（`0.4.9` 之后是 `0.5.0`），
 > 不会再出现 `0.3.54` 那种两位数 patch。
@@ -787,5 +787,6 @@ vsce package
 | 0.5.0 | 2026-12-26 | watcher `--file` 模式：先报错（桌宠未起，pending 暂存）→ 文件改干净 → 桌宠启动后仍投递过期诊断「还有 1 个错误」且再不报干净 → 干净首检分支同时清 pending；README 气泡上限文案 3→2 |
 | 0.5.1 | 2026-12-27 | 设置文件带 UTF-8 BOM（PowerShell 5.1 `Set-Content -Encoding utf8` 会写 BOM）时两端都读坏：桌宠回落默认并拒绝覆盖（右键菜单全 `saved:false`）、扩展读不到周期与 `openCorpusSeq` → Python 改 `utf-8-sig`、扩展先剥 `\uFEFF` 再 `JSON.parse` |
 | 0.5.2 | 2026-12-28 | `pythonMessage` 帧前端只读 `payload.message`（全仓无此字段）→ 白名单里的类型静默丢帧；`/event` 未知 kind（含前端 `sseBadMessage`）没有 else 被静默吞 → 前端改读 `pl.text`（兼容 `pl.message`）、`/event` 未知 kind 留痕 |
+| 0.5.3 | 2026-12-29 | 点击台词漏了占位符白名单（`{file}` 原样念进气泡）；设置保存两条异常路径（两次读盘之间 raw=None → AttributeError；未知键孤立代理 → UnicodeEncodeError 穿出且内存/磁盘分叉、tmp 残留）→ 重读原文 + ValueError 同路回滚；扩展启动时存在却读不出来的设置文件丢了序号基线 → 修好后旧序号被重放弹语料（新增 `corpusSeqUnseeded`）；start.bat 的 `AIRI_PYTHON_PATH` 没过 `where` 校验 |
 
 详见 [CHANGELOG.md](CHANGELOG.md)。
