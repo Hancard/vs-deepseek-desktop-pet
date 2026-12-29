@@ -492,7 +492,14 @@ def save_settings(new):
             json.dump(new, fh, ensure_ascii=False, indent=2)
         os.replace(tmp, SETTINGS_PATH)
         return True
-    except OSError:
+    except (OSError, ValueError):
+        # ⚠️ ValueError 一起兜（0.5.3）：未知键的值若含孤立代理（JSON 里
+        # 写的 `"\ud800"` 转义——loads 合法、dumps 原样保留），utf-8 文件写
+        # 出会抛 UnicodeEncodeError —— 它是 ValueError，不是 OSError。旧代码
+        # 只兜 OSError 的后果：异常穿出 _persist_locked（内存里已写入新值的
+        # settings[key] 不回滚 → 内存 12 / 磁盘 30）、tmp 文件留在原地、
+        # /settings 处理器崩掉没有响应。按"落盘失败"正常返回 False，
+        # 由调用方回滚内存并发一条"没保存成功"。
         try:
             os.remove(tmp)
         except OSError:
@@ -570,6 +577,18 @@ def _persist_locked(key, value):
         # 只写"归一化后的两个键"等于悄悄删掉他的内容 —— 而他可能只是
         # 顺手改了检测周期。已知键仍然以归一化值为准（坏值要自愈），
         # 未知键一个字节都不动。
+        #
+        # ⚠️ raw 可能是 None 而 disk 不是 None（0.5.3）：两次读盘之间文件刚
+        # 被写回来（编辑器"截断→写回"式的保存、占位文件解锁、杀软放行），
+        # 第一次读回来是半截/空文件 → raw=None，第二次已经能正常解析 →
+        # disk=dict。旧代码直接 `raw.items()` → AttributeError 穿出
+        # `_persist_locked`，/settings 处理器当场崩掉（客户端拿不到响应，
+        # 这次保存也丢了）。重读一次原文；再取不到就按"没有额外键"写，
+        # 至少让这次保存正常完成、内存/磁盘都不至于分叉。
+        if not isinstance(raw, dict):
+            raw = _raw_settings_from_disk()
+        if not isinstance(raw, dict):
+            raw = {}
         extra = {k: v for k, v in raw.items() if k not in _SETTINGS_KEYS}
         if extra:
             disk.update(extra)
