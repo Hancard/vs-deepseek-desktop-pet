@@ -535,11 +535,17 @@ try:
     # 判据仍然只关心"初始化这段走了同一套归一化"，**不绑死具体写法**：从语句起点
     # 向后取一段，断言这里出现了 coerceCorpusSeq、且不再有裸 Number 的形状。
     # （Infinity 的行为验证在 test_pet_049.py 的场景里：init=1e999 → 桌宠写 1 → 必须打开）
-    _i = ESRC.find('const initialCorpusSeq = coerceCorpusSeq(readCorpusOpenSeq());')
-    init = ESRC[_i:_i + 300] if _i >= 0 else ''
+    # 0.5.3 起初始化为了同时记录"启动时读不出来"的原始返回值，拆成两行
+    # （`const initialCorpusRaw = readCorpusOpenSeq(); ... coerceCorpusSeq(initialCorpusRaw)`），
+    # 早先写死的单行锚点跟着失效。判据只看**初始化这一段**的属性：
+    # 以 `lastSeenCorpusSeq = initialCorpusSeq` 为锚，向前后各取一段，
+    # 断言它走了 coerceCorpusSeq、且全文件没有裸 Number(readCorpusOpenSeq())。
+    _i = ESRC.find('lastSeenCorpusSeq = initialCorpusSeq')
+    init = ESRC[max(0, _i - 400):_i + 120] if _i >= 0 else ''
     check('C1-0 找到初始化那段', bool(init), 'seg=%r' % init[:120])
     check('C1-1 初始化与运行期共用同一个序号归一化（Infinity / 布尔 / 数组都不认）',
-          'coerceCorpusSeq' in init and 'Number(readCorpusOpenSeq())' not in ESRC,
+          'coerceCorpusSeq' in init and 'initialCorpusSeq' in init
+          and 'Number(readCorpusOpenSeq())' not in ESRC,
           'seg=%r' % init)
     check('C1-2 不再有 `Number(readCorpusOpenSeq()) || 0` 这种写法',
           'Number(readCorpusOpenSeq()) || 0' not in ESRC)

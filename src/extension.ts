@@ -154,8 +154,14 @@ export function activate(context: vscode.ExtensionContext) {
 	// 桌宠白等 2.5 秒 → `code` 回落 → **多开一个 VS Code 窗口**，气泡还说
 	// "台词库打开了（用 code 命令）"。`Number([1])` / `Number(["1"])` 同理。
 	// 顺带也把 0.3.43 挡下的 Infinity 一起收了（`"openCorpusSeq": 1e999`）。
-	const initialCorpusSeq = coerceCorpusSeq(readCorpusOpenSeq());
+	const initialCorpusRaw = readCorpusOpenSeq();
+	const initialCorpusSeq = coerceCorpusSeq(initialCorpusRaw);
 	lastSeenCorpusSeq = initialCorpusSeq;
+	// 0.5.3：文件存在却读不出来（半截 JSON / 被占用）→ 基线未定，等它能读了
+	// 把第一个有效序号记为基线（不当作新请求）。文件**不存在**时仍是 undefined，
+	// 首次写入的序号 1 照常打开（全新安装的第一次「编辑语料」）。
+	corpusSeqUnseeded = initialCorpusRaw === CORPUS_SEQ_UNREADABLE
+		&& fs.existsSync(PET_SETTINGS_PATH);
 	const onPetSettingsChanged = (): void => {
 		syncPetTickFromSettings('settings file');
 		void openCorpusIfRequested();
@@ -317,6 +323,18 @@ const PET_CORPUS_PATH = path.join(os.homedir(), '.dsh', 'pets',
  *  启动时用文件当前值初始化，"上一次会话里点过的请求"不会被重放。 */
 let lastSeenCorpusSeq: number | undefined;
 
+/** 启动时设置文件**存在却读不出来**（半截 JSON / 被占用）留下的"基线未定"标志（0.5.3）。
+ *
+ *  ⚠️ 为什么不能把这种情况和"文件还不存在"一样处理（`lastSeenCorpusSeq = undefined`）：
+ *  读不出来意味着**我们什么都没观察到**，不是"序号被抹掉"。以前启动时一律
+ *  `coerceCorpusSeq(readCorpusOpenSeq())` → 读不出来得到 undefined → 等用户把
+ *  文件改好后，里面上一次会话留下的旧序号（比如 5）和 undefined 一比就被当成
+ *  **新请求** → VS Code 自己把语料文件弹出来（用户根本没点菜单）。与 0.3.49
+ *  修过的"半截 JSON 之后原样存回不许打开"是同一条不变量，只是启动这一刻漏了。
+ *  置位后由 openCorpusIfRequested 把**第一个读得到的有效序号**记成基线（不打开）；
+ *  文件的"序号被抹掉（键没了）"仍按 0.3.47 清空基线、下一次请求照常打开。 */
+let corpusSeqUnseeded = false;
+
 /** `readCorpusOpenSeq()` 的"什么都没看到"哨兵（0.3.49）。
  *
  *  ⚠️ 必须与"解析成功但没有可用序号"分开。两者以前都是 undefined，于是
@@ -403,11 +421,20 @@ async function openCorpusIfRequested(): Promise<boolean> {
 	// 如果这里只是 return，那个 1 会和"上次会话用过的 1"撞号，请求被吞掉。
 	if (seq === undefined) {
 		lastSeenCorpusSeq = undefined;
+		corpusSeqUnseeded = false;      // 文件已经能读：基线就是"空"（0.5.3）
 		return false;
 	}
 	// 判据：序号与我**上次看到的**一样 → 这不是一次新请求（见 lastSeenCorpusSeq
 	// 的注释：同一次写入的双事件、以及"只改了检测周期"都落在这里）。
 	if (seq === lastSeenCorpusSeq) { return false; }
+	// 0.5.3：启动时文件存在却读不出来（半截 / 被占用），现在是它第一次变得可读：
+	// 这个序号只用来补上当时没能建立的基线，**不算新请求**（否则用户一修好
+	// 设置文件，VS Code 就自己弹出语料）。之后的新序号照常走下面的判据。
+	if (corpusSeqUnseeded) {
+		corpusSeqUnseeded = false;
+		lastSeenCorpusSeq = seq;
+		return false;
+	}
 	lastSeenCorpusSeq = seq;
 
 	let ok = false;
