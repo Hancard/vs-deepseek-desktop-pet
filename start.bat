@@ -8,7 +8,15 @@ rem checked with `where` before use: without it a missing interpreter just
 rem prints "'python' is not recognized" inside the spawned window and the
 rem user never learns which step actually failed.
 set PYTHON=%AIRI_PYTHON_PATH%
-if not "%PYTHON%"=="" goto :have
+if "%PYTHON%"=="" goto :try_path
+where "%PYTHON%" >nul 2>&1
+if not errorlevel 1 goto :have
+rem The env value must be validated like every other candidate: an invalid
+rem AIRI_PYTHON_PATH used to jump straight to :have and fail inside the
+rem spawned window ("not recognized"), never trying the Python on PATH.
+echo [WARN] AIRI_PYTHON_PATH not found: %PYTHON%
+echo        Falling back to the Python on PATH...
+:try_path
 set PYTHON=python
 where "%PYTHON%" >nul 2>&1
 if not errorlevel 1 goto :have
