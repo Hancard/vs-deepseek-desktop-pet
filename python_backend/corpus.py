@@ -532,7 +532,16 @@ def _clean_scene_lines(scene, value):
 
 
 def _clean_click_pool(zone, value):
-    """点击台词是 [文本, 情绪] 二元组；情绪词必须在 CLICK_EMOTIONS 里。"""
+    """点击台词是 [文本, 情绪] 二元组；情绪词必须在 CLICK_EMOTIONS 里。
+
+    ⚠️ 和场景台词同一条规则：带占位符的条目整条丢弃（0.5.3）。点击这条链
+    从来不做占位符替换 —— `standalone._pick_click_line` 原样返回文本，前端
+    `showBubble` 直接显示 —— 所以点击台词里**没有任何可用的占位符**，任何
+    `{word}` 都会原样念进气泡。以前这里只校验了情绪词、漏了白名单校验，
+    于是 `["{file} 又错了", "angry"]` 被当成合法台词收下（dropped 仍是 0），
+    用户点一下角色，气泡里就是字面量 "{file} 又错了" —— 与 README / 文件头
+    承诺的"写了用不到的占位符那一条会被忽略（免得气泡里冒出 {xxx}）"相反。
+    """
     if not isinstance(value, list):
         return None, 1 if value is not None else 0
     kept, dropped = [], 0
@@ -542,7 +551,11 @@ def _clean_click_pool(zone, value):
                 or not item[0].strip() or item[1] not in CLICK_EMOTIONS):
             dropped += 1
             continue
-        kept.append((_norm_placeholders(item[0].strip()), item[1]))
+        text = _norm_placeholders(item[0].strip())
+        if _PLACEHOLDER_RE.search(text):
+            dropped += 1
+            continue
+        kept.append((text, item[1]))
     return (kept or None), dropped
 
 

@@ -548,7 +548,9 @@ try:
     p = corpus.CORPUS_PATH
     io.open(p, 'w', encoding='utf-8').write(json.dumps({
         'scenes': {'file_scan': ['{ file } 里还躺着 {count} 个 bug！']},
-        'click_lines': {'head': [['喂 { count } 个', 'angry']]},
+        # 0.5.3 起点击台词池没有任何可用占位符（点击链路从不做替换）——
+        # 带占位符的条目整条丢弃；不带占位符的照留。
+        'click_lines': {'head': [['喂 { count } 个', 'angry'], ['喂，你好', 'happy']]},
     }, ensure_ascii=False))
     corpus._cache.update(key=None, scenes={}, clicks={}, error=None,
                          dropped=0, err_logged=None)
@@ -557,8 +559,9 @@ try:
           '{file}' in lines[0] and '{ file }' not in lines[0], 'line=%r' % lines[0])
     pools = corpus.get_click_lines('head')
     txt = pools[0][0] if pools else ''
-    check('C2-6 点击池同样归一', '{count}' in txt and '{ count }' not in txt,
-          'txt=%r' % txt)
+    check('C2-6 点击池带占位符的条目被丢弃、正常条目照留（0.5.3 口径）',
+          pools == [('喂，你好', 'happy')] and '{' not in txt,
+          'pools=%r' % (pools,))
 except Exception as exc:
     check('C2 段整体未崩', False, '%s: %s' % (type(exc).__name__, exc))
 
